@@ -209,6 +209,36 @@
       "petType": "dog",
       "price": 300,
       "stock": 5
+    },
+    {
+      "key": "seller_b_cat_mouse_toy_value",
+      "seller": "seller_b",
+      "name": "AI FIXTURE Seller B Cat Mouse Toy",
+      "description": "Cat mouse toy owned by seller B. Comparable fixture for seller price-sanity advice.",
+      "category": "toys",
+      "petType": "cat",
+      "price": 300,
+      "stock": 12
+    },
+    {
+      "key": "seller_b_cat_wand_toy_midrange",
+      "seller": "seller_b",
+      "name": "AI FIXTURE Seller B Cat Wand Toy",
+      "description": "Cat wand toy owned by seller B. Comparable fixture for seller price-sanity advice.",
+      "category": "toys",
+      "petType": "cat",
+      "price": 350,
+      "stock": 9
+    },
+    {
+      "key": "seller_b_cat_puzzle_toy_premium",
+      "seller": "seller_b",
+      "name": "AI FIXTURE Seller B Cat Puzzle Toy",
+      "description": "Cat puzzle toy owned by seller B. Comparable fixture for seller price-sanity advice.",
+      "category": "toys",
+      "petType": "cat",
+      "price": 400,
+      "stock": 7
     }
   ]
 }

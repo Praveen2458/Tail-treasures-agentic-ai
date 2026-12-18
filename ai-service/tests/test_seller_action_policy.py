@@ -194,6 +194,7 @@ def test_create_product_action_is_valid_when_backend_required_fields_are_present
     assert evaluation.product_id is None
     assert evaluation.new_base_price == Decimal("19.99")
     assert evaluation.new_stock == 10
+    assert issue_codes(evaluation, "warnings") == ["missing_product_images"]
 
 
 @pytest.mark.parametrize(

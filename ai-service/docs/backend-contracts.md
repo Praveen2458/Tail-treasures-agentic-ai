@@ -92,7 +92,19 @@ Consequences:
 - negative adjustment cannot be sent through this route even though the controller arithmetically supports it; ai-service must compute a valid final non-negative stock value instead
 - a cross-seller stock update is rejected by ownership logic in the same way as product update
 
-## 4. Cart write behavior
+## 4. Product read caching
+
+The public product list and product detail routes pass through Redis-backed response caching when Redis is enabled:
+
+- `GET /api/products`: 180-second TTL
+- `GET /api/products/{id}`: 300-second TTL
+- `GET /api/products/seller/{sellerId}`: 180-second TTL
+
+Cache keys include the original URL. No product-write cache invalidation was found in the product controller during inspection. Consequently, after a product write, a repeated identical product GET can technically return several minutes of stale data when Redis is active.
+
+The AI service cannot modify that backend behavior from this repository boundary. Seller Copilot therefore adds a unique ignored `_agent_cache_bust` query parameter to catalog scans and product-detail re-reads. The product controller reads only known query fields, so this parameter does not affect filtering, while the cache middleware treats the URL as new. This is required for executor freshness checks; correctness must not depend on Redis being disabled locally.
+
+## 5. Cart write behavior
 
 Observed cart rules:
 
@@ -129,7 +141,7 @@ Consequences for the Shopping Concierge:
 - exact quantity correction can use `PUT /api/cart/items/{productId}`
 - agent budget math must use decimal arithmetic internally even though backend cart totals use JavaScript floating point
 
-## 5. Appointment creation behavior
+## 6. Appointment creation behavior
 
 `POST /api/appointments` accepts JSON.
 

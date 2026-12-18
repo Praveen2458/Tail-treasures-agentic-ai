@@ -10,9 +10,10 @@ The fixture set creates:
 - one unapproved seller for approval-gating tests
 - one customer for cart/order-side tests
 - one approved veterinary user available every day at `09:00-10:00`, `10:00-11:00`, and `11:00-12:00`
-- 14 deterministic products across all product categories and multiple pet types
+- 17 deterministic products across all product categories and multiple pet types
 - in-stock, low-stock, and out-of-stock products
 - valid sale products and deliberately invalid sale states (`salePrice > price`, missing `salePrice`)
+- comparable seller-B cat toys for deterministic price-sanity advice
 - chicken-containing and chicken-free food descriptions
 - food with missing ingredient information
 - a product description containing a prompt-injection string for safety tests

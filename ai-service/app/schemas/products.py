@@ -28,7 +28,7 @@ def classify_product_sale_state(
     sale_price: Optional[Decimal],
     on_sale: bool,
 ) -> ProductSaleState:
-    if price is None or price < 0:
+    if price is None or price <= 0:
         return ProductSaleState.INVALID_PRICE_DATA
     if not on_sale:
         return ProductSaleState.NOT_ON_SALE
@@ -47,7 +47,7 @@ def effective_product_price(
     sale_price: Optional[Decimal],
     on_sale: bool,
 ) -> Optional[Decimal]:
-    if price is None or price < 0:
+    if price is None or price <= 0:
         return None
     if on_sale and sale_price is not None and sale_price > 0:
         return sale_price

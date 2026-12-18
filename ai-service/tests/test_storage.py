@@ -108,3 +108,44 @@ async def test_operation_status_transition_is_atomic_and_one_time(storage) -> No
     assert entry is not None
     assert entry.operation.status == OperationStatus.APPROVED
     assert entry.operation.result == {"approval": "started"}
+
+
+async def test_interrupted_commit_recovery_does_not_retry_and_preserves_applied_items(storage) -> None:
+    thread = await storage.create_thread("seller-1", "seller")
+    operation = await storage.create_operation(
+        thread_id=thread.id,
+        user_id="seller-1",
+        role="seller",
+        operation_type="seller_bulk_update",
+        preview={"summary": "preview"},
+        action={"schema_version": 1, "actions": []},
+        items=[
+            OperationItemInput(target_id="product-1", action={"type": "set_stock"}, before={"stock": 1}),
+            OperationItemInput(target_id="product-2", action={"type": "set_stock"}, before={"stock": 2}),
+        ],
+    )
+    entry = await storage.get_operation(operation.id)
+    assert entry is not None
+    await storage.transition_operation_status(
+        operation.id,
+        expected_status=OperationStatus.AWAITING_APPROVAL,
+        new_status=OperationStatus.COMMITTING,
+    )
+    await storage.update_operation_item(
+        entry.items[0].id,
+        status=OperationItemStatus.APPLIED,
+        result={"updated_fields": {"stock": 5}},
+    )
+
+    recovered = await storage.recover_interrupted_committing_operations(
+        reason="service_restart_before_completion"
+    )
+
+    assert recovered == 1
+    restarted_entry = await storage.get_operation(operation.id)
+    assert restarted_entry is not None
+    assert restarted_entry.operation.status == OperationStatus.PARTIALLY_COMMITTED
+    assert restarted_entry.operation.result["interrupted"] is True
+    assert restarted_entry.items[0].status == OperationItemStatus.APPLIED
+    assert restarted_entry.items[1].status == OperationItemStatus.SKIPPED
+    assert restarted_entry.items[1].error == "service_interrupted_before_completion"

@@ -194,6 +194,11 @@ def test_standalone_demo_harness_is_served_by_ai_service() -> None:
     assert "/v1/chat/stream" in root_response.text
     assert "approval_required" in root_response.text
     assert "operation_status" in root_response.text
+    assert "appendApprovalCard" in root_response.text
+    assert "Approve exactly as previewed" in root_response.text
+    assert "/v1/operations/${operationId}/${decision}" in root_response.text
+    assert "Review the exact server-side preview" in root_response.text
+    assert 'byId("password").value = "";' in root_response.text
 
 
 def test_stream_schema_accepts_future_agent_event_types() -> None:

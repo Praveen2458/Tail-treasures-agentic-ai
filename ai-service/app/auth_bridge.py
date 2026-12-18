@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from typing import Annotated, Optional
 
 from fastapi import Depends, Header, HTTPException, Request
@@ -6,6 +7,12 @@ from app.backend_client import BackendClient
 from app.schemas.auth import CurrentUser
 
 AuthorizationHeader = Annotated[Optional[str], Header()]
+
+
+@dataclass
+class AuthContext:
+    user: CurrentUser
+    bearer_token: str
 
 
 def extract_bearer_token(authorization: Optional[str]) -> str:
@@ -42,4 +49,15 @@ async def get_current_identity(
     return await backend_client.get_current_user(token)
 
 
+async def get_auth_context(
+    identity: CurrentUser = Depends(get_current_identity),
+    authorization: AuthorizationHeader = None,
+) -> AuthContext:
+    return AuthContext(
+        user=identity,
+        bearer_token=extract_bearer_token(authorization),
+    )
+
+
 CurrentIdentityDep = Annotated[CurrentUser, Depends(get_current_identity)]
+AuthContextDep = Annotated[AuthContext, Depends(get_auth_context)]

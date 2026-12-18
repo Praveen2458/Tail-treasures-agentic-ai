@@ -31,3 +31,11 @@ class BackendResponseError(BackendClientError):
 
     def __init__(self, message: str = "Backend returned an invalid response") -> None:
         super().__init__(message)
+
+
+class BackendWriteError(BackendClientError):
+    status_code = 502
+    error_code = "backend_write_failed"
+
+    def __init__(self, message: str = "Backend rejected the write operation") -> None:
+        super().__init__(message)

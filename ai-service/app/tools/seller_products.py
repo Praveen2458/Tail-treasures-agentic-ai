@@ -2,6 +2,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+from uuid import uuid4
 
 from app.backend_client import BackendClient
 from app.policies.validation import label_untrusted_text, round_money
@@ -182,7 +183,7 @@ class SellerProductReadTools:
         total_available: Optional[int] = None
         page = 1
 
-        params: Dict[str, Any] = {"sort": "_id"}
+        params: Dict[str, Any] = {"sort": "_id", "_agent_cache_bust": uuid4().hex}
         if seller_id is not None:
             params["seller"] = seller_id
 

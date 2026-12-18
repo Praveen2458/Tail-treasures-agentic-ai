@@ -1,4 +1,5 @@
 from typing import Any, Dict, Optional
+from uuid import uuid4
 
 import httpx
 from pydantic import ValidationError
@@ -7,6 +8,7 @@ from app.errors import (
     BackendAuthenticationError,
     BackendResponseError,
     BackendUnavailableError,
+    BackendWriteError,
 )
 from app.schemas.auth import CurrentUser
 
@@ -120,6 +122,7 @@ class BackendClient:
         payload = await self._get_json(
             f"/api/products/{product_id}",
             token=token,
+            params={"_agent_cache_bust": uuid4().hex},
             allow_not_found=True,
         )
         if payload is None:
@@ -128,6 +131,112 @@ class BackendClient:
         if not isinstance(product, dict):
             raise BackendResponseError("Backend product detail response had an invalid shape")
         return product
+
+    async def _send_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        token: str,
+        payload: Dict[str, Any],
+    ) -> httpx.Response:
+        url = f"{self.base_url}{path}"
+        headers = {
+            **self._bearer_headers(token),
+            "Content-Type": "application/json",
+        }
+        try:
+            if self._client is not None:
+                return await self._client.request(method, url, headers=headers, json=payload)
+            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                return await client.request(method, url, headers=headers, json=payload)
+        except httpx.TimeoutException as exc:
+            raise BackendUnavailableError("Backend write request timed out") from exc
+        except httpx.RequestError as exc:
+            raise BackendUnavailableError("Could not reach the backend") from exc
+
+    async def _write_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        token: str,
+        payload: Dict[str, Any],
+        expected_status: int,
+        operation_name: str,
+    ) -> Dict[str, Any]:
+        response = await self._send_json(method, path, token=token, payload=payload)
+        if response.status_code in (401, 403):
+            raise BackendAuthenticationError()
+        if response.status_code >= 500:
+            raise BackendUnavailableError("Backend returned a server error during write")
+        if response.status_code != expected_status:
+            raise BackendWriteError(
+                f"Backend rejected {operation_name} with status {response.status_code}"
+            )
+
+        parsed = self._parse_json(response)
+        if not isinstance(parsed.get("data"), dict):
+            raise BackendResponseError(f"Backend {operation_name} response had an invalid shape")
+        return parsed
+
+    async def update_product_stock(
+        self,
+        token: str,
+        product_id: str,
+        stock: int,
+    ) -> Dict[str, Any]:
+        """Set exact stock through the backend's narrow dedicated stock route."""
+
+        if type(stock) is not int or stock < 0 or stock > 1_000_000:
+            raise ValueError("stock must be an integer between 0 and 1000000")
+        return await self._write_json(
+            "PATCH",
+            f"/api/products/{product_id}/stock",
+            token=token,
+            payload={"stock": stock},
+            expected_status=200,
+            operation_name="stock update",
+        )
+
+    async def update_product_fields(
+        self,
+        token: str,
+        product_id: str,
+        fields: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Update a strict subset of seller catalog fields through the verified JSON route."""
+
+        allowed_fields = {"stock", "price", "salePrice"}
+        if not fields or any(field not in allowed_fields for field in fields):
+            raise ValueError("product update fields must be limited to stock, price, or salePrice")
+        return await self._write_json(
+            "PUT",
+            f"/api/products/{product_id}",
+            token=token,
+            payload=dict(fields),
+            expected_status=200,
+            operation_name="product update",
+        )
+
+    async def create_product(
+        self,
+        token: str,
+        payload: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Create a schema-validated product without images through the verified JSON route."""
+
+        allowed_fields = {"name", "description", "category", "petType", "price", "stock"}
+        if set(payload) != allowed_fields:
+            raise ValueError("product creation payload must contain exactly the v1 allowlisted fields")
+        return await self._write_json(
+            "POST",
+            "/api/products",
+            token=token,
+            payload=dict(payload),
+            expected_status=201,
+            operation_name="product creation",
+        )
 
     @staticmethod
     def _parse_json(response: httpx.Response) -> Dict[str, Any]:

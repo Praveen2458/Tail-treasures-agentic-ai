@@ -23,6 +23,7 @@ PRODUCT_TWO = oid(11)
 PRODUCT_THREE = oid(12)
 PRODUCT_FOUR = oid(13)
 PRODUCT_FIVE = oid(14)
+PRODUCT_SIX = oid(15)
 
 
 def seller_user(is_approved=True) -> CurrentUser:
@@ -138,7 +139,10 @@ async def test_seller_product_list_is_scoped_sanitized_and_uses_exact_bearer_tok
     assert result.truncated is False
 
     assert backend.list_calls[0]["token"] == "exact-seller-token"
-    assert backend.list_calls[0]["params"] == {
+    request_params = dict(backend.list_calls[0]["params"])
+    cache_bust = request_params.pop("_agent_cache_bust")
+    assert len(cache_bust) == 32
+    assert request_params == {
         "sort": "_id",
         "seller": SELLER_ID,
         "page": 1,
@@ -331,6 +335,7 @@ async def test_sale_state_classification_exposes_backend_inconsistencies() -> No
         make_product(PRODUCT_THREE, price=20, onSale=True, salePrice=0),
         make_product(PRODUCT_FOUR, price=20, onSale=True, salePrice=12),
         make_product(PRODUCT_FIVE, price=-5, onSale=False, salePrice=None),
+        make_product(PRODUCT_SIX, price=0, onSale=False, salePrice=None),
     ]
     backend = FakeCatalogBackend(products)
     tools = SellerProductReadTools(backend)
@@ -348,6 +353,8 @@ async def test_sale_state_classification_exposes_backend_inconsistencies() -> No
     assert by_id[PRODUCT_FOUR].effective_price == Decimal("12")
     assert by_id[PRODUCT_FIVE].sale_state == ProductSaleState.INVALID_PRICE_DATA
     assert by_id[PRODUCT_FIVE].effective_price is None
+    assert by_id[PRODUCT_SIX].sale_state == ProductSaleState.INVALID_PRICE_DATA
+    assert by_id[PRODUCT_SIX].effective_price is None
 
 
 async def test_product_details_return_owned_product_reviews_without_user_or_seller_pii() -> None:

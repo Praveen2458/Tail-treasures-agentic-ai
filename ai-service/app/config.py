@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     allowed_origins: str = "http://localhost:8000"
     sqlite_path: str = "data/ai-service.sqlite3"
     max_batch_size: int = Field(default=25, gt=0)
-    max_scan_results: int = Field(default=100, gt=0)
+    max_scan_results: int = Field(default=100, gt=0, le=250)
     approval_ttl_hours: int = Field(default=24, gt=0)
     backend_timeout_seconds: float = Field(default=10.0, gt=0)
     llm_provider: str = "fake"

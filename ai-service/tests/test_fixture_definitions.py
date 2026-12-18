@@ -59,3 +59,14 @@ def test_fixture_products_are_split_between_two_approved_sellers():
     assert sellers == {"seller_a", "seller_b"}
     assert len({product["key"] for product in fixtures["products"]}) == len(fixtures["products"])
     assert len({product["name"] for product in fixtures["products"]}) == len(fixtures["products"])
+
+
+def test_fixtures_include_competitor_cat_toys_for_price_sanity_advice():
+    fixtures = load_fixtures()
+    competitor_cat_toys = [
+        product for product in fixtures["products"]
+        if product["seller"] == "seller_b" and product["category"] == "toys" and product["petType"] == "cat"
+    ]
+
+    assert len(competitor_cat_toys) >= 3
+    assert len({product["price"] for product in competitor_cat_toys}) >= 3

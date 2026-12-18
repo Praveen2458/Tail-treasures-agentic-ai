@@ -37,3 +37,9 @@ def test_sensitive_token_fields_are_redacted() -> None:
 
     assert secret not in redacted
     assert "token=[REDACTED]" in redacted
+
+
+def test_scan_cap_configuration_cannot_exceed_read_tool_safety_limit() -> None:
+    assert Settings(max_scan_results=250).max_scan_results == 250
+    with pytest.raises(ValidationError):
+        Settings(max_scan_results=251)

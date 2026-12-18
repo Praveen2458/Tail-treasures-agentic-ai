@@ -222,6 +222,12 @@ def _evaluate_create_product(index: int, action: CreateProductAction) -> SellerA
         status=SellerActionEvaluationStatus.VALID,
         new_stock=action.stock,
         new_base_price=round_money(action.price),
+        warnings=[
+            _issue(
+                "missing_product_images",
+                "Product images are not supported in this v1 flow; the listing will be created without images.",
+            )
+        ],
     )
 
 

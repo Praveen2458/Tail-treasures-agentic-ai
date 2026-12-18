@@ -20,6 +20,6 @@ class FakeLLMProvider(LLMProvider):
         echoed, _ = truncate_untrusted_text(request.user_message, max_length=180)
         return (
             f"I received your message as a {request.user_role}. "
-            "Agent tools are not enabled yet, but authenticated streaming is working. "
+            "I can help within your account's enabled assistant scope. "
             f"You said: {echoed}"
         )

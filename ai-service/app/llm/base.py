@@ -5,7 +5,7 @@ from typing import Any, AsyncIterator, List, Literal, Type, TypeVar
 from pydantic import BaseModel, Field, ValidationError
 
 DEFAULT_INSTRUCTIONS = (
-    "You are the foundation-stage Tail Treasures assistant. Be concise, safe, "
+    "You are the Tail Treasures assistant. Be concise, safe, "
     "and do not claim that any backend write operation has occurred."
 )
 
@@ -32,7 +32,7 @@ class LLMRequest(BaseModel):
     user_role: str = Field(min_length=1, max_length=40)
     user_message: str = Field(min_length=1, max_length=4000)
     conversation: List[LLMMessage] = Field(default_factory=list, max_length=20)
-    instructions: str = Field(default=DEFAULT_INSTRUCTIONS, max_length=4000)
+    instructions: str = Field(default=DEFAULT_INSTRUCTIONS, max_length=8000)
     expects_json: bool = False
     max_output_tokens: int = Field(default=500, ge=1, le=4000)
 

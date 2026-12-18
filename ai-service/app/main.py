@@ -3,23 +3,24 @@ from pathlib import Path
 from typing import Annotated, AsyncIterable, AsyncIterator
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Path as ApiPath, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
-from app.auth_bridge import CurrentIdentityDep
+from app.auth_bridge import AuthContextDep, BackendClientDep, CurrentIdentityDep
 from app.checkpointing import GraphCheckpointManager
 from app.chat_service import PreparedChatDep, stream_chat_events
 from app.config import Settings, get_settings
-from app.dependencies import LLMProviderDep, StorageDep
+from app.dependencies import GraphCheckpointerDep, LLMProviderDep, StorageDep
 from app.errors import BackendClientError
 from app.llm.factory import create_llm_provider
 from app.logging_config import configure_logging
+from app.operation_service import OperationService
 from app.schemas.chat import ChatStreamEvent
 from app.schemas.errors import ErrorResponse
 from app.schemas.health import HealthChecks, HealthResponse
-from app.schemas.responses import WhoamiResponse
+from app.schemas.responses import OperationResponse, WhoamiResponse
 from app.storage import SQLiteStorage
 
 SERVICE_NAME = "tail-treasures-ai-service"
@@ -28,6 +29,16 @@ SERVICE_ROOT = Path(__file__).resolve().parent.parent
 DEMO_FILE = Path(__file__).resolve().parent / "static" / "demo.html"
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
+OperationIdPath = Annotated[str, ApiPath(pattern=r"^op_[a-f0-9]{32}$")]
+
+
+async def require_empty_decision_body(request: Request) -> None:
+    body = await request.body()
+    if body.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="Approval and rejection endpoints do not accept executable payloads",
+        )
 
 
 def resolve_sqlite_path(configured_path: str) -> str:
@@ -50,6 +61,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         sqlite_path = resolve_sqlite_path(settings.sqlite_path)
         storage = SQLiteStorage(sqlite_path)
         await storage.initialize()
+        await storage.recover_interrupted_committing_operations(reason="service_restart_before_completion")
 
         checkpoint_manager = GraphCheckpointManager(sqlite_path)
         graph_checkpointer = await checkpoint_manager.start()
@@ -134,9 +146,59 @@ async def stream_chat(
     prepared: PreparedChatDep,
     llm_provider: LLMProviderDep,
     storage: StorageDep,
+    backend_client: BackendClientDep,
+    settings: SettingsDep,
+    graph_checkpointer: GraphCheckpointerDep,
 ) -> AsyncIterable[ChatStreamEvent]:
-    async for event in stream_chat_events(prepared, llm_provider, storage):
+    async for event in stream_chat_events(
+        prepared,
+        llm_provider,
+        storage,
+        backend_client,
+        settings,
+        graph_checkpointer,
+    ):
         yield event
+
+
+@app.get("/v1/operations/{operation_id}", response_model=OperationResponse)
+async def get_operation(
+    operation_id: OperationIdPath,
+    auth: AuthContextDep,
+    storage: StorageDep,
+    backend_client: BackendClientDep,
+) -> OperationResponse:
+    service = OperationService(storage, backend_client)
+    entry = await service.get_operation(operation_id, auth.user)
+    return OperationResponse(success=True, operation=entry.operation, items=entry.items)
+
+
+@app.post("/v1/operations/{operation_id}/approve", response_model=OperationResponse)
+async def approve_operation(
+    operation_id: OperationIdPath,
+    request: Request,
+    auth: AuthContextDep,
+    storage: StorageDep,
+    backend_client: BackendClientDep,
+) -> OperationResponse:
+    await require_empty_decision_body(request)
+    service = OperationService(storage, backend_client)
+    entry = await service.approve_operation(operation_id, auth.user, auth.bearer_token)
+    return OperationResponse(success=True, operation=entry.operation, items=entry.items)
+
+
+@app.post("/v1/operations/{operation_id}/reject", response_model=OperationResponse)
+async def reject_operation(
+    operation_id: OperationIdPath,
+    request: Request,
+    auth: AuthContextDep,
+    storage: StorageDep,
+    backend_client: BackendClientDep,
+) -> OperationResponse:
+    await require_empty_decision_body(request)
+    service = OperationService(storage, backend_client)
+    entry = await service.reject_operation(operation_id, auth.user)
+    return OperationResponse(success=True, operation=entry.operation, items=entry.items)
 
 
 @app.get("/", include_in_schema=False)

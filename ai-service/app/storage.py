@@ -444,3 +444,98 @@ class SQLiteStorage:
                 ),
             )
             return cursor.rowcount == 1
+
+    async def update_operation_item(
+        self,
+        item_id: str,
+        *,
+        status: OperationItemStatus,
+        result: Optional[Dict[str, Any]] = None,
+        error: Optional[str] = None,
+    ) -> bool:
+        return await asyncio.to_thread(
+            self._update_operation_item_sync,
+            item_id,
+            status,
+            result,
+            error,
+        )
+
+    def _update_operation_item_sync(
+        self,
+        item_id: str,
+        status: OperationItemStatus,
+        result: Optional[Dict[str, Any]],
+        error: Optional[str],
+    ) -> bool:
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE operation_items
+                SET status = ?, result_json = ?, error = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    status.value,
+                    _json_dumps(result),
+                    error,
+                    _iso(_utcnow()),
+                    item_id,
+                ),
+            )
+            return cursor.rowcount == 1
+
+    async def recover_interrupted_committing_operations(self, *, reason: str) -> int:
+        """Mark commits interrupted by a service restart as terminal without retrying them."""
+
+        return await asyncio.to_thread(self._recover_interrupted_committing_sync, reason)
+
+    def _recover_interrupted_committing_sync(self, reason: str) -> int:
+        now = _iso(_utcnow())
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT id FROM operations WHERE status = ?",
+                (OperationStatus.COMMITTING.value,),
+            ).fetchall()
+
+            for row in rows:
+                operation_id = row["id"]
+                item_rows = connection.execute(
+                    "SELECT status FROM operation_items WHERE operation_id = ?",
+                    (operation_id,),
+                ).fetchall()
+                applied_count = sum(1 for item in item_rows if item["status"] == OperationItemStatus.APPLIED.value)
+                final_status = (
+                    OperationStatus.PARTIALLY_COMMITTED
+                    if applied_count
+                    else OperationStatus.FAILED
+                )
+                result = {
+                    "interrupted": True,
+                    "recovery": reason,
+                    "applied_before_interruption": applied_count,
+                    "message": "The service restarted while this operation was committing. No item was blindly retried.",
+                }
+                connection.execute(
+                    """
+                    UPDATE operations
+                    SET status = ?, result_json = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (final_status.value, _json_dumps(result), now, operation_id),
+                )
+                connection.execute(
+                    """
+                    UPDATE operation_items
+                    SET status = ?, error = ?, updated_at = ?
+                    WHERE operation_id = ? AND status = ?
+                    """,
+                    (
+                        OperationItemStatus.SKIPPED.value,
+                        "service_interrupted_before_completion",
+                        now,
+                        operation_id,
+                        OperationItemStatus.PENDING.value,
+                    ),
+                )
+        return len(rows)

@@ -105,6 +105,37 @@
     .message.system { background: #fff7dd; border-left: 4px solid #dfb83f; }
     .message.error { background: #ffefed; color: #8a2d22; }
     #metaLine { color: #6f6257; font-size: 0.84rem; margin: 0.6rem 0; min-height: 1.2em; }
+    .approval-card {
+      border: 1px solid #d7b96a;
+      border-radius: 10px;
+      background: #fff9e8;
+      margin: 0.5rem 0 0.9rem;
+      padding: 0.75rem;
+    }
+    .approval-card h3 { font-size: 0.95rem; margin: 0 0 0.4rem; }
+    .approval-card .operation-id { color: #6f6257; font-size: 0.75rem; overflow-wrap: anywhere; }
+    .preview-table-wrap { margin-top: 0.65rem; overflow-x: auto; }
+    table { border-collapse: collapse; font-size: 0.82rem; width: 100%; }
+    th, td { border: 1px solid #ddcfb9; padding: 0.42rem; text-align: left; vertical-align: top; }
+    th { background: #f3e8d8; }
+    td.pre { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; }
+    .warnings {
+      background: #fff0c2;
+      border-radius: 7px;
+      margin-top: 0.55rem;
+      padding: 0.5rem;
+      white-space: pre-wrap;
+    }
+    .operation-result {
+      border-radius: 7px;
+      margin-top: 0.55rem;
+      padding: 0.55rem;
+      white-space: pre-wrap;
+    }
+    .operation-result.ok { background: #e8f6e9; color: #285f31; }
+    .operation-result.error { background: #ffefed; color: #8a2d22; }
+    .operation-result.info { background: #edf4ff; color: #234a78; }
+    .item-results { font-size: 0.8rem; margin: 0.45rem 0 0; padding-left: 1.1rem; }
     @media (max-width: 820px) {
       main { grid-template-columns: 1fr; }
       #chatLog { height: 390px; }
@@ -114,7 +145,7 @@
 <body>
   <header>
     <h1>Tail Treasures AI Demo Harness</h1>
-    <p>Standalone foundation harness. Tokens are kept only in this page's memory.</p>
+    <p>Standalone agent demo harness. Tokens are kept only in this page's memory.</p>
   </header>
 
   <main>
@@ -152,11 +183,11 @@
     </section>
 
     <section aria-labelledby="chatHeading">
-      <h2 id="chatHeading">2. Foundation chat</h2>
+      <h2 id="chatHeading">2. Agent chat</h2>
       <div id="metaLine">No active thread.</div>
       <div id="chatLog" aria-live="polite"></div>
       <label for="messageInput">Message</label>
-      <textarea id="messageInput" placeholder="Type a message for the placeholder assistant"></textarea>
+      <textarea id="messageInput" placeholder="Try: which of my products are out of stock?"></textarea>
       <div class="button-row">
         <button id="sendButton">Send streamed message</button>
         <button id="newThreadButton" class="secondary">New thread</button>
@@ -225,6 +256,8 @@
           "error",
           `${error.message}\nIf this was a browser CORS error, use the manual-token option or add http://localhost:8000 to backend CLIENT_URL.`
         );
+      } finally {
+        byId("password").value = "";
       }
     });
 
@@ -272,6 +305,158 @@
       byId("metaLine").textContent = "Next message will create a new thread.";
     });
 
+    function displayValue(value) {
+      if (value === null || value === undefined || value === "") return "—";
+      if (typeof value === "object") return JSON.stringify(value);
+      return String(value);
+    }
+
+    function addTableCell(row, text, className = "") {
+      const cell = document.createElement("td");
+      if (className) cell.className = className;
+      cell.textContent = text;
+      row.appendChild(cell);
+      return cell;
+    }
+
+    function appendApprovalCard(event) {
+      const preview = event.preview || {};
+      const operationId = event.operation_id || "";
+      const card = document.createElement("div");
+      card.className = "approval-card";
+      const title = document.createElement("h3");
+      title.textContent = "Approval required";
+      card.appendChild(title);
+      const idLine = document.createElement("div");
+      idLine.className = "operation-id";
+      idLine.textContent = `Operation ${operationId}`;
+      card.appendChild(idLine);
+      if (event.operation && event.operation.expires_at) {
+        const expiryLine = document.createElement("div");
+        expiryLine.className = "operation-id";
+        expiryLine.textContent = `Approval expires at ${event.operation.expires_at}`;
+        card.appendChild(expiryLine);
+      }
+      const summary = document.createElement("div");
+      summary.textContent = preview.summary || "Review the exact server-side preview before deciding.";
+      card.appendChild(summary);
+      if (Array.isArray(preview.warnings) && preview.warnings.length) {
+        const warnings = document.createElement("div");
+        warnings.className = "warnings";
+        warnings.textContent = `Warnings:\n${preview.warnings.join("\n")}`;
+        card.appendChild(warnings);
+      }
+      const tableWrap = document.createElement("div");
+      tableWrap.className = "preview-table-wrap";
+      const table = document.createElement("table");
+      const headRow = document.createElement("tr");
+      ["Product", "Field", "Before", "After", "Warning"].forEach((label) => {
+        const th = document.createElement("th");
+        th.textContent = label;
+        headRow.appendChild(th);
+      });
+      table.appendChild(headRow);
+      (preview.changes || []).forEach((change) => {
+        const row = document.createElement("tr");
+        const target = change.target_name
+          ? `${change.target_name}\n${change.target_id || ""}`
+          : (change.target_id || "new product");
+        addTableCell(row, target, "pre");
+        addTableCell(row, displayValue(change.field), "pre");
+        addTableCell(row, displayValue(change.old_value), "pre");
+        addTableCell(row, displayValue(change.new_value), "pre");
+        addTableCell(row, displayValue(change.warning), "pre");
+        table.appendChild(row);
+      });
+      tableWrap.appendChild(table);
+      card.appendChild(tableWrap);
+      const buttons = document.createElement("div");
+      buttons.className = "button-row";
+      const approveButton = document.createElement("button");
+      approveButton.textContent = "Approve exactly as previewed";
+      const rejectButton = document.createElement("button");
+      rejectButton.className = "secondary";
+      rejectButton.textContent = "Reject";
+      buttons.appendChild(approveButton);
+      buttons.appendChild(rejectButton);
+      card.appendChild(buttons);
+      const result = document.createElement("div");
+      result.className = "operation-result info";
+      result.textContent = "Waiting for your decision. No backend write has occurred.";
+      card.appendChild(result);
+      approveButton.addEventListener("click", () => {
+        decideOperation(operationId, "approve", card, [approveButton, rejectButton]);
+      });
+      rejectButton.addEventListener("click", () => {
+        decideOperation(operationId, "reject", card, [approveButton, rejectButton]);
+      });
+      byId("chatLog").appendChild(card);
+      byId("chatLog").scrollTop = byId("chatLog").scrollHeight;
+      setStatus(byId("chatStatus"), "info", "Approval required. Review the exact before/after preview.");
+    }
+
+    async function decideOperation(operationId, decision, card, buttons) {
+      if (!operationId) return;
+      buttons.forEach((button) => { button.disabled = true; });
+      const result = card.querySelector(".operation-result");
+      result.className = "operation-result info";
+      result.textContent = decision === "approve"
+        ? "Approval received. Executing the stored server-side preview once..."
+        : "Rejecting operation. No writes will be executed...";
+      try {
+        const response = await fetch(`/v1/operations/${operationId}/${decision}`, {
+          method: "POST",
+          headers: { "Authorization": `Bearer ${authToken}`, "Accept": "application/json" }
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.message || `HTTP ${response.status}`);
+        renderOperationOutcome(card, data, decision);
+      } catch (error) {
+        result.className = "operation-result error";
+        result.textContent = `${decision === "approve" ? "Approval" : "Rejection"} failed: ${error.message}\nDo not assume any write occurred; refresh the operation before retrying.`;
+        setStatus(byId("chatStatus"), "error", error.message);
+      }
+    }
+
+    function renderOperationOutcome(card, data, decision) {
+      const result = card.querySelector(".operation-result");
+      const operation = data.operation || {};
+      const items = Array.isArray(data.items) ? data.items : [];
+      const status = operation.status || "unknown";
+      const outcome = operation.result || {};
+      const lines = [`Operation status: ${status}`];
+      if (outcome.message) lines.push(outcome.message);
+      ["applied", "failed", "conflicted", "skipped", "pending"].forEach((key) => {
+        if (outcome[key] !== undefined) lines.push(`${key}: ${outcome[key]}`);
+      });
+      if (decision === "reject") lines.push("No catalog changes were applied.");
+      result.className = "operation-result " + (
+        status === "committed" ? "ok" :
+        status === "partially_committed" || status === "committing" ? "info" :
+        status === "rejected" ? "info" : "error"
+      );
+      result.textContent = lines.join("\n");
+      if (items.length) {
+        const list = document.createElement("ul");
+        list.className = "item-results";
+        items.forEach((item) => {
+          const row = document.createElement("li");
+          const createdId = item.result && item.result.created_product_id
+            ? ` - created product ${item.result.created_product_id}`
+            : "";
+          const detail = item.error ? ` - ${item.error}` : createdId;
+          row.textContent = `${item.target_id}: ${item.status}${detail}`;
+          list.appendChild(row);
+        });
+        result.appendChild(list);
+      }
+      setStatus(
+        byId("chatStatus"),
+        status === "committed" || status === "rejected" ? "ok" : status === "partially_committed" ? "info" : "error",
+        lines[0]
+      );
+    }
+
     function handleStreamEvent(event, assistantContent) {
       if (event.type === "meta") {
         threadId = event.thread_id;
@@ -284,13 +469,11 @@
         return;
       }
       if (event.type === "clarification_required") {
-        appendMessage("system", `Clarification needed: ${event.question || event.message || "The assistant needs more information."}`);
+        setStatus(byId("chatStatus"), "info", `Clarification needed: ${event.question || event.message || "The assistant needs more information."}`);
         return;
       }
       if (event.type === "approval_required") {
-        const preview = event.preview ? `\n${JSON.stringify(event.preview, null, 2)}` : "";
-        appendMessage("system", `Approval required for operation ${event.operation_id || "(unknown)"}.${preview}`);
-        setStatus(byId("chatStatus"), "info", "Approval required. Operation controls are enabled when the corresponding agent feature is implemented.");
+        appendApprovalCard(event);
         return;
       }
       if (event.type === "operation_status") {
