@@ -4,8 +4,8 @@ from typing import Annotated, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from app.policies.actions import PetType, ProductCategory
 from app.policies.validation import UntrustedText
+from app.schemas.catalog import PetType, ProductCategory
 
 OptionalPriceFilter = Annotated[
     Decimal,
@@ -20,6 +20,38 @@ class ProductSaleState(str, Enum):
     NON_POSITIVE_SALE_PRICE = "non_positive_sale_price"
     INVERTED_SALE_PRICE = "inverted_sale_price"
     INVALID_PRICE_DATA = "invalid_price_data"
+
+
+def classify_product_sale_state(
+    *,
+    price: Optional[Decimal],
+    sale_price: Optional[Decimal],
+    on_sale: bool,
+) -> ProductSaleState:
+    if price is None or price < 0:
+        return ProductSaleState.INVALID_PRICE_DATA
+    if not on_sale:
+        return ProductSaleState.NOT_ON_SALE
+    if sale_price is None:
+        return ProductSaleState.MISSING_SALE_PRICE
+    if sale_price <= 0:
+        return ProductSaleState.NON_POSITIVE_SALE_PRICE
+    if sale_price >= price:
+        return ProductSaleState.INVERTED_SALE_PRICE
+    return ProductSaleState.VALID_SALE
+
+
+def effective_product_price(
+    *,
+    price: Optional[Decimal],
+    sale_price: Optional[Decimal],
+    on_sale: bool,
+) -> Optional[Decimal]:
+    if price is None or price < 0:
+        return None
+    if on_sale and sale_price is not None and sale_price > 0:
+        return sale_price
+    return price
 
 
 class ProductReviewRead(BaseModel):

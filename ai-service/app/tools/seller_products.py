@@ -15,6 +15,8 @@ from app.schemas.products import (
     SellerProductDetails,
     SellerProductFilter,
     SellerProductSummary,
+    classify_product_sale_state,
+    effective_product_price,
 )
 
 DEFAULT_SCAN_CAP = 100
@@ -303,8 +305,8 @@ class SellerProductReadTools:
                 warnings.append("invalid_total_reviews")
             ratings_count = 0
 
-        sale_state = cls._sale_state(price=price, sale_price=sale_price, on_sale=on_sale)
-        effective_price = cls._effective_price(price=price, sale_price=sale_price, on_sale=on_sale)
+        sale_state = classify_product_sale_state(price=price, sale_price=sale_price, on_sale=on_sale)
+        effective_price = effective_product_price(price=price, sale_price=sale_price, on_sale=on_sale)
 
         return SellerProductSummary(
             id=product_id,
@@ -363,38 +365,6 @@ class SellerProductReadTools:
         if isinstance(value, float) and value.is_integer() and value >= 0:
             return int(value)
         return None
-
-    @staticmethod
-    def _sale_state(
-        *,
-        price: Optional[Decimal],
-        sale_price: Optional[Decimal],
-        on_sale: bool,
-    ) -> ProductSaleState:
-        if price is None or price < 0:
-            return ProductSaleState.INVALID_PRICE_DATA
-        if not on_sale:
-            return ProductSaleState.NOT_ON_SALE
-        if sale_price is None:
-            return ProductSaleState.MISSING_SALE_PRICE
-        if sale_price <= 0:
-            return ProductSaleState.NON_POSITIVE_SALE_PRICE
-        if sale_price >= price:
-            return ProductSaleState.INVERTED_SALE_PRICE
-        return ProductSaleState.VALID_SALE
-
-    @staticmethod
-    def _effective_price(
-        *,
-        price: Optional[Decimal],
-        sale_price: Optional[Decimal],
-        on_sale: bool,
-    ) -> Optional[Decimal]:
-        if price is None or price < 0:
-            return None
-        if on_sale and sale_price is not None and sale_price > 0:
-            return sale_price
-        return price
 
     @staticmethod
     def _sanitize_review(raw_review: Any) -> ProductReviewRead:

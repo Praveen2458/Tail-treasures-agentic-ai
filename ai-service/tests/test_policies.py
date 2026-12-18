@@ -21,17 +21,17 @@ seller_action_adapter = TypeAdapter(SellerAction)
 
 def test_seller_action_schema_accepts_valid_stock_and_price_actions() -> None:
     stock_action = seller_action_adapter.validate_python(
-        {"type": "set_stock", "product_id": " product-1 ", "quantity": 12}
+        {"type": "set_stock", "product_id": " 65f000000000000000000001 ", "quantity": 12}
     )
     price_action = seller_action_adapter.validate_python(
         {
             "type": "adjust_base_price_percent",
-            "product_id": "product-1",
+            "product_id": "65f000000000000000000001",
             "percent": "8.00",
         }
     )
 
-    assert stock_action.product_id == "product-1"
+    assert stock_action.product_id == "65f000000000000000000001"
     assert stock_action.quantity == 12
     assert price_action.percent == Decimal("8.00")
 
@@ -39,24 +39,24 @@ def test_seller_action_schema_accepts_valid_stock_and_price_actions() -> None:
 def test_seller_action_schema_rejects_zero_or_negative_price() -> None:
     with pytest.raises(ValidationError):
         seller_action_adapter.validate_python(
-            {"type": "set_base_price", "product_id": "product-1", "price": "0"}
+            {"type": "set_base_price", "product_id": "65f000000000000000000001", "price": "0"}
         )
     with pytest.raises(ValidationError):
         seller_action_adapter.validate_python(
-            {"type": "set_sale_price", "product_id": "product-1", "price": "-1"}
+            {"type": "set_sale_price", "product_id": "65f000000000000000000001", "price": "-1"}
         )
 
 
 def test_seller_action_schema_rejects_zero_adjustments_and_extra_fields() -> None:
     with pytest.raises(ValidationError):
         seller_action_adapter.validate_python(
-            {"type": "adjust_stock", "product_id": "product-1", "delta": 0}
+            {"type": "adjust_stock", "product_id": "65f000000000000000000001", "delta": 0}
         )
     with pytest.raises(ValidationError):
         seller_action_adapter.validate_python(
             {
                 "type": "set_stock",
-                "product_id": "product-1",
+                "product_id": "65f000000000000000000001",
                 "quantity": 1,
                 "delete_after_update": True,
             }

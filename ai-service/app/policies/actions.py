@@ -4,10 +4,13 @@ from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-ProductId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+from app.schemas.catalog import PetType, ProductCategory
+
+ProductId = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, pattern=r"^[a-fA-F0-9]{24}$"),
+]
 MoneyDecimal = Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=2)]
-ProductCategory = Literal["food", "toys", "accessories", "grooming", "health", "training", "other"]
-PetType = Literal["dog", "cat", "bird", "rabbit", "all", "other"]
 
 
 class OperationType(str, Enum):
