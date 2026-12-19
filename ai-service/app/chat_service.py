@@ -16,6 +16,7 @@ from app.schemas.auth import CurrentUser
 from app.schemas.chat import ChatRequest, ChatStreamEvent
 from app.schemas.storage import ChatMessageRecord, ThreadRecord
 from app.seller_workflow import SellerCopilotWorkflow
+from app.shopping_workflow import ShoppingConciergeWorkflow
 from app.storage import SQLiteStorage
 
 logger = logging.getLogger(__name__)
@@ -140,6 +141,85 @@ async def stream_chat_events(
                         yield ChatStreamEvent(type="token", content=chunk)
                 except LLMProviderError:
                     logger.warning("LLM provider failed during seller general chat stream", exc_info=True)
+                    yield ChatStreamEvent(
+                        type="error",
+                        thread_id=prepared.thread.id,
+                        message="Assistant provider is unavailable. Please try again later.",
+                    )
+                    return
+            elif result.outcome == "error":
+                yield ChatStreamEvent(
+                    type="error",
+                    thread_id=prepared.thread.id,
+                    message=result.assistant_text,
+                )
+                return
+            else:
+                for start in range(0, len(result.assistant_text), 32):
+                    chunk = result.assistant_text[start : start + 32]
+                    full_response += chunk
+                    yield ChatStreamEvent(type="token", content=chunk)
+
+                if result.outcome == "clarification":
+                    yield ChatStreamEvent(
+                        type="clarification_required",
+                        thread_id=prepared.thread.id,
+                        question=result.clarification_question or result.assistant_text,
+                    )
+                elif result.outcome == "approval_ready":
+                    if result.prepared_operation is None:
+                        yield ChatStreamEvent(
+                            type="error",
+                            thread_id=prepared.thread.id,
+                            message="Assistant could not prepare a valid operation preview.",
+                        )
+                        return
+                    prepared_operation = result.prepared_operation
+                    preview = prepared_operation.preview.model_dump(mode="json")
+                    operation = await storage.create_operation(
+                        thread_id=prepared.thread.id,
+                        user_id=prepared.identity.id,
+                        role=prepared.identity.role,
+                        operation_type=prepared_operation.operation_type,
+                        preview=preview,
+                        action=prepared_operation.action_payload,
+                        items=prepared_operation.items,
+                        approval_ttl_hours=settings.approval_ttl_hours,
+                    )
+                    yield ChatStreamEvent(
+                        type="approval_required",
+                        thread_id=prepared.thread.id,
+                        operation_id=operation.id,
+                        preview=preview,
+                        operation={
+                            "status": operation.status.value,
+                            "operation_type": operation.operation_type,
+                            "expires_at": operation.expires_at.isoformat(),
+                        },
+                    )
+        elif assistant_type == "shopping_concierge":
+            workflow = ShoppingConciergeWorkflow(
+                backend_client=backend_client,
+                llm_provider=llm_provider,
+                settings=settings,
+                checkpointer=graph_checkpointer,
+            )
+            result = await workflow.run(
+                token=prepared.bearer_token,
+                user=prepared.identity,
+                thread=prepared.thread,
+                user_message=prepared.user_message,
+                history=prepared.history,
+            )
+            if result.outcome == "general":
+                try:
+                    async for chunk in llm_provider.stream_text(build_llm_request(prepared)):
+                        if not chunk:
+                            continue
+                        full_response += chunk
+                        yield ChatStreamEvent(type="token", content=chunk)
+                except LLMProviderError:
+                    logger.warning("LLM provider failed during customer general chat stream", exc_info=True)
                     yield ChatStreamEvent(
                         type="error",
                         thread_id=prepared.thread.id,

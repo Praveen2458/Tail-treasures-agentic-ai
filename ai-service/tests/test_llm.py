@@ -8,6 +8,7 @@ from app.config import Settings
 from app.llm import (
     FakeLLMProvider,
     LLMConfigurationError,
+    LLMProviderError,
     LLMRequest,
     OpenAICompatibleProvider,
     StructuredOutputValidationError,
@@ -139,3 +140,29 @@ def test_llm_factory_rejects_incomplete_real_provider_configuration() -> None:
                 llm_api_key=None,
             )
         )
+
+
+async def test_openai_compatible_timeout_is_a_sanitized_provider_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("simulated timeout", request=request)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        provider = OpenAICompatibleProvider(
+            base_url="http://llm.test/v1",
+            model="test-model",
+            api_key=SecretStr("secret-key-that-must-not-leak"),
+            client=client,
+            timeout_seconds=0.01,
+        )
+        with pytest.raises(LLMProviderError) as caught:
+            await provider.complete_text(
+                LLMRequest(
+                    purpose="test",
+                    user_role="customer",
+                    user_message="hello",
+                )
+            )
+
+    assert "timed out" in str(caught.value)
+    assert "secret-key-that-must-not-leak" not in str(caught.value)

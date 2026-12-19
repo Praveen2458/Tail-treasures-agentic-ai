@@ -187,7 +187,7 @@
       <div id="metaLine">No active thread.</div>
       <div id="chatLog" aria-live="polite"></div>
       <label for="messageInput">Message</label>
-      <textarea id="messageInput" placeholder="Try: which of my products are out of stock?"></textarea>
+      <textarea id="messageInput" placeholder="Seller: which of my products are out of stock? Customer: build a cart for my dog allergic to chicken under ₹1000"></textarea>
       <div class="button-row">
         <button id="sendButton">Send streamed message</button>
         <button id="newThreadButton" class="secondary">New thread</button>
@@ -324,8 +324,10 @@
       const operationId = event.operation_id || "";
       const card = document.createElement("div");
       card.className = "approval-card";
+      const isCartOperation = (event.operation && event.operation.operation_type === "cart_fill")
+        || (preview.changes || []).some((change) => change.field === "cart merge");
       const title = document.createElement("h3");
-      title.textContent = "Approval required";
+      title.textContent = isCartOperation ? "Cart approval required" : "Approval required";
       card.appendChild(title);
       const idLine = document.createElement("div");
       idLine.className = "operation-id";
@@ -350,7 +352,10 @@
       tableWrap.className = "preview-table-wrap";
       const table = document.createElement("table");
       const headRow = document.createElement("tr");
-      ["Product", "Field", "Before", "After", "Warning"].forEach((label) => {
+      const headers = isCartOperation
+        ? ["Product", "Current cart", "Added", "Final cart", "Unit price", "Line addition", "Price refresh impact", "Stock after", "Warning"]
+        : ["Product", "Field", "Before", "After", "Warning"];
+      headers.forEach((label) => {
         const th = document.createElement("th");
         th.textContent = label;
         headRow.appendChild(th);
@@ -362,10 +367,23 @@
           ? `${change.target_name}\n${change.target_id || ""}`
           : (change.target_id || "new product");
         addTableCell(row, target, "pre");
-        addTableCell(row, displayValue(change.field), "pre");
-        addTableCell(row, displayValue(change.old_value), "pre");
-        addTableCell(row, displayValue(change.new_value), "pre");
-        addTableCell(row, displayValue(change.warning), "pre");
+        if (isCartOperation) {
+          const before = change.old_value || {};
+          const after = change.new_value || {};
+          addTableCell(row, displayValue(before.cart_quantity), "pre");
+          addTableCell(row, `+${displayValue(after.delta_quantity)}`, "pre");
+          addTableCell(row, displayValue(after.cart_quantity), "pre");
+          addTableCell(row, displayValue(after.unit_price), "pre");
+          addTableCell(row, displayValue(after.added_line_subtotal), "pre");
+          addTableCell(row, displayValue(after.existing_quantity_price_adjustment), "pre");
+          addTableCell(row, displayValue(after.remaining_stock), "pre");
+          addTableCell(row, displayValue(change.warning), "pre");
+        } else {
+          addTableCell(row, displayValue(change.field), "pre");
+          addTableCell(row, displayValue(change.old_value), "pre");
+          addTableCell(row, displayValue(change.new_value), "pre");
+          addTableCell(row, displayValue(change.warning), "pre");
+        }
         table.appendChild(row);
       });
       tableWrap.appendChild(table);
@@ -373,7 +391,7 @@
       const buttons = document.createElement("div");
       buttons.className = "button-row";
       const approveButton = document.createElement("button");
-      approveButton.textContent = "Approve exactly as previewed";
+      approveButton.textContent = isCartOperation ? "Approve cart additions" : "Approve exactly as previewed";
       const rejectButton = document.createElement("button");
       rejectButton.className = "secondary";
       rejectButton.textContent = "Reject";
@@ -382,7 +400,9 @@
       card.appendChild(buttons);
       const result = document.createElement("div");
       result.className = "operation-result info";
-      result.textContent = "Waiting for your decision. No backend write has occurred.";
+      result.textContent = isCartOperation
+        ? "Waiting for your decision. No cart write has occurred. Checkout remains manual."
+        : "Waiting for your decision. No backend write has occurred.";
       card.appendChild(result);
       approveButton.addEventListener("click", () => {
         decideOperation(operationId, "approve", card, [approveButton, rejectButton]);
@@ -413,7 +433,8 @@
         renderOperationOutcome(card, data, decision);
       } catch (error) {
         result.className = "operation-result error";
-        result.textContent = `${decision === "approve" ? "Approval" : "Rejection"} failed: ${error.message}\nDo not assume any write occurred; refresh the operation before retrying.`;
+        result.textContent = `${decision === "approve" ? "Approval" : "Rejection"} failed: ${error.message}\nDo not assume any write occurred; retrying the same approval is safe because the server will return or reconcile the existing operation.`;
+        buttons.forEach((button) => { button.disabled = false; });
         setStatus(byId("chatStatus"), "error", error.message);
       }
     }
@@ -429,7 +450,9 @@
       ["applied", "failed", "conflicted", "skipped", "pending"].forEach((key) => {
         if (outcome[key] !== undefined) lines.push(`${key}: ${outcome[key]}`);
       });
-      if (decision === "reject") lines.push("No catalog changes were applied.");
+      if (decision === "reject") {
+        lines.push(operation.operation_type === "cart_fill" ? "No cart changes were applied." : "No catalog changes were applied.");
+      }
       result.className = "operation-result " + (
         status === "committed" ? "ok" :
         status === "partially_committed" || status === "committing" ? "info" :

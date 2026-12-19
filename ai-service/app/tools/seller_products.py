@@ -68,7 +68,7 @@ class SellerProductReadTools:
         scan_cap = self._validate_scan_cap(scan_cap)
         filters = filters or SellerProductFilter()
 
-        scan = await self._scan_products(
+        scan = await self.scan_products(
             token,
             seller_id=user.id,
             scan_cap=scan_cap,
@@ -100,7 +100,7 @@ class SellerProductReadTools:
         if raw_product is None:
             return None
 
-        product = self._sanitize_product(raw_product)
+        product = self.sanitize_product(raw_product)
         if product is None:
             return None
         if product.seller_id != user.id:
@@ -130,7 +130,7 @@ class SellerProductReadTools:
         scan_cap = self._validate_scan_cap(scan_cap)
         filters = filters or SellerProductFilter()
 
-        scan = await self._scan_products(token, seller_id=None, scan_cap=scan_cap)
+        scan = await self.scan_products(token, seller_id=None, scan_cap=scan_cap)
         products = []
         for product in scan.products:
             if exclude_own_products and product.seller_id == user.id:
@@ -168,7 +168,7 @@ class SellerProductReadTools:
             raise SellerProductInputError(f"scan_cap must be between 1 and {MAX_SCAN_CAP}")
         return scan_cap
 
-    async def _scan_products(
+    async def scan_products(
         self,
         token: str,
         *,
@@ -207,7 +207,7 @@ class SellerProductReadTools:
                 if not isinstance(raw_product, dict):
                     skipped_malformed_count += 1
                     continue
-                product = self._sanitize_product(raw_product)
+                product = self.sanitize_product(raw_product)
                 if product is None:
                     skipped_malformed_count += 1
                     continue
@@ -242,7 +242,7 @@ class SellerProductReadTools:
         )
 
     @classmethod
-    def _sanitize_product(cls, raw_product: Dict[str, Any]) -> Optional[SellerProductSummary]:
+    def sanitize_product(cls, raw_product: Dict[str, Any]) -> Optional[SellerProductSummary]:
         product_id = cls._extract_id(raw_product)
         seller_id = cls._extract_seller_id(raw_product.get("seller"))
         if product_id is None or seller_id is None:

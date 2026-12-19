@@ -486,7 +486,12 @@ class SQLiteStorage:
             return cursor.rowcount == 1
 
     async def recover_interrupted_committing_operations(self, *, reason: str) -> int:
-        """Mark commits interrupted by a service restart as terminal without retrying them."""
+        """Terminalize interrupted non-cart commits without retrying them.
+
+        Cart commits remain ``committing`` because they can be safely reconciled
+        later with a fresh user token; bearer tokens are never persisted for
+        automatic startup recovery.
+        """
 
         return await asyncio.to_thread(self._recover_interrupted_committing_sync, reason)
 
@@ -494,8 +499,8 @@ class SQLiteStorage:
         now = _iso(_utcnow())
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT id FROM operations WHERE status = ?",
-                (OperationStatus.COMMITTING.value,),
+                "SELECT id FROM operations WHERE status = ? AND operation_type != ?",
+                (OperationStatus.COMMITTING.value, "cart_fill"),
             ).fetchall()
 
             for row in rows:

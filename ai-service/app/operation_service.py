@@ -9,6 +9,7 @@ from app.backend_client import BackendClient
 from app.schemas.auth import CurrentUser
 from app.schemas.storage import OperationLedgerEntry, OperationStatus
 from app.seller_executor import SellerOperationExecutor
+from app.shopping_executor import ShoppingOperationExecutor
 from app.storage import SQLiteStorage
 
 logger = logging.getLogger(__name__)
@@ -41,8 +42,6 @@ class OperationService:
 
     async def approve_operation(self, operation_id: str, user: CurrentUser, token: str) -> OperationLedgerEntry:
         await self._owned_operation(operation_id, user)
-        if user.role != "seller" or not user.is_approved:
-            raise HTTPException(status_code=403, detail="Only approved sellers can approve catalog operations")
         lock = self._lock_for_user(user.id)
         async with lock:
             entry = await self._owned_operation(operation_id, user)
@@ -53,11 +52,15 @@ class OperationService:
                 raise HTTPException(status_code=409, detail="Operation was already rejected")
             if status == OperationStatus.EXPIRED:
                 raise HTTPException(status_code=410, detail="Operation approval has expired")
+            if status == OperationStatus.COMMITTING and entry.operation.operation_type == "cart_fill":
+                executor = self._executor_for_operation(entry, user)
+                final_entry = await executor.recover_interrupted(entry, token=token, user=user)
+                await self._annotate_operation_outcome(final_entry, approved=True)
+                return final_entry
             if status != OperationStatus.AWAITING_APPROVAL:
                 # Duplicate/concurrent approval is a safe no-op and returns current state.
                 return entry
-            if entry.operation.role != "seller" or not entry.operation.operation_type.startswith("seller_"):
-                raise HTTPException(status_code=422, detail="Unsupported operation type for approval execution")
+            executor = self._executor_for_operation(entry, user)
 
             started = await self._storage.transition_operation_status(
                 operation_id,
@@ -73,7 +76,6 @@ class OperationService:
                 return current
 
             entry = await self._owned_operation(operation_id, user)
-            executor = SellerOperationExecutor(self._storage, self._backend_client)
             final_entry = await executor.execute(entry, token=token, user=user)
             await self._annotate_operation_outcome(final_entry, approved=True)
             return final_entry
@@ -109,6 +111,20 @@ class OperationService:
         await self._annotate_operation_outcome(rejected, approved=False)
         return rejected
 
+    def _executor_for_operation(self, entry: OperationLedgerEntry, user: CurrentUser):
+        operation = entry.operation
+        if operation.role != user.role:
+            raise HTTPException(status_code=403, detail="Operation account role no longer matches the authenticated user")
+        if operation.operation_type.startswith("seller_"):
+            if user.role != "seller" or not user.is_approved:
+                raise HTTPException(status_code=403, detail="Only approved sellers can approve catalog operations")
+            return SellerOperationExecutor(self._storage, self._backend_client)
+        if operation.operation_type == "cart_fill":
+            if user.role != "customer":
+                raise HTTPException(status_code=403, detail="Only customers can approve cart operations")
+            return ShoppingOperationExecutor(self._storage, self._backend_client)
+        raise HTTPException(status_code=422, detail="Unsupported operation type for approval execution")
+
     async def _owned_operation(self, operation_id: str, user: CurrentUser) -> OperationLedgerEntry:
         entry = await self._storage.get_operation_for_user(operation_id, user.id)
         if entry is None:
@@ -139,7 +155,8 @@ class OperationService:
         if approved:
             result = operation.result or {}
             message = result.get("message") or f"Operation finished with status {operation.status.value}."
-            text = f"Catalog operation {operation.id}: {message}"
+            label = "Cart operation" if operation.operation_type == "cart_fill" else "Catalog operation"
+            text = f"{label} {operation.id}: {message}"
             counts = []
             for key in ("applied", "failed", "conflicted", "skipped"):
                 if key in result:
@@ -147,7 +164,10 @@ class OperationService:
             if counts:
                 text += " (" + ", ".join(counts) + ")"
         else:
-            text = f"Catalog operation {operation.id} was rejected. No catalog changes were applied."
+            if operation.operation_type == "cart_fill":
+                text = f"Cart operation {operation.id} was rejected. No cart changes were applied."
+            else:
+                text = f"Catalog operation {operation.id} was rejected. No catalog changes were applied."
 
         try:
             await self._storage.add_message(

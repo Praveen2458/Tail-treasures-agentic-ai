@@ -149,3 +149,37 @@ async def test_interrupted_commit_recovery_does_not_retry_and_preserves_applied_
     assert restarted_entry.items[0].status == OperationItemStatus.APPLIED
     assert restarted_entry.items[1].status == OperationItemStatus.SKIPPED
     assert restarted_entry.items[1].error == "service_interrupted_before_completion"
+
+
+async def test_interrupted_cart_commit_is_preserved_for_fresh_token_reconciliation(storage) -> None:
+    thread = await storage.create_thread("customer-1", "customer")
+    operation = await storage.create_operation(
+        thread_id=thread.id,
+        user_id="customer-1",
+        role="customer",
+        operation_type="cart_fill",
+        preview={"summary": "preview"},
+        action={"type": "cart_fill", "items": []},
+        items=[
+            OperationItemInput(
+                target_id="product-1",
+                action={"type": "cart_merge_item", "product_id": "product-1"},
+                before={"cart_quantity": 0},
+            )
+        ],
+    )
+    await storage.transition_operation_status(
+        operation.id,
+        expected_status=OperationStatus.AWAITING_APPROVAL,
+        new_status=OperationStatus.COMMITTING,
+    )
+
+    recovered = await storage.recover_interrupted_committing_operations(
+        reason="service_restart_before_completion"
+    )
+
+    assert recovered == 0
+    restarted_entry = await storage.get_operation(operation.id)
+    assert restarted_entry is not None
+    assert restarted_entry.operation.status == OperationStatus.COMMITTING
+    assert restarted_entry.items[0].status == OperationItemStatus.PENDING

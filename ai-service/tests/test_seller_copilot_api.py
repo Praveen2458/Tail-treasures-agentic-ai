@@ -665,3 +665,25 @@ def test_price_advice_is_read_only_and_uses_competitor_distribution(copilot_depe
     assert not any(event["type"] == "approval_required" for event in events)
     assert backend.updates == []
     assert backend.creates == []
+
+
+def test_invalid_llm_fallback_output_cannot_create_write_operation(copilot_dependencies) -> None:
+    install, _, backend, _ = copilot_dependencies
+    install()
+    malicious_provider = FakeLLMProvider([
+        json.dumps({"intent": "update_products", "action_type": "delete_product", "value": 1}),
+        json.dumps({"intent": "update_products", "action_type": "delete_product", "value": 1}),
+    ])
+    app.dependency_overrides[get_llm_provider] = lambda: malicious_provider
+
+    with TestClient(app) as client:
+        response = post_chat(client, "adjust the base price using a format the rules cannot parse")
+
+    events = parse_events(response)
+    assert response.status_code == 200
+    assert not any(event["type"] == "approval_required" for event in events)
+    response_text = "".join(event.get("content") or "" for event in events if event["type"] == "token")
+    assert "exact products, field, and value" in response_text
+    assert len(malicious_provider.requests) == 2
+    assert backend.updates == []
+    assert backend.creates == []

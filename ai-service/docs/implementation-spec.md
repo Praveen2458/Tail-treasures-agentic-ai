@@ -130,6 +130,7 @@ Seller writes are limited to stock edits, base/sale price edits, and product cre
 7. Read the current cart and produce a merge-only proposal using desired final quantities/deltas.
 8. Show item prices, quantities, subtotal, uncertainty warnings, and existing-cart interaction in the approval card.
 9. On approval, validate cart baseline and product state, submit each item exactly once through the backend contract, and never place an order.
+10. If the service is interrupted during a cart commit, keep the operation recoverable without storing bearer tokens; a later approval with a fresh token reconciles exact target rows, executes only rows still at their approved baseline, and conflicts anything else.
 
 Shopping Concierge never replaces or clears the cart and never checks out in v1.
 

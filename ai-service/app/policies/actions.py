@@ -119,6 +119,45 @@ class CreateProductAction(SellerActionBase):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
+class CartMergeItemAction(BaseModel):
+    """One approved additive cart delta; never regenerated from user free text."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["cart_merge_item"]
+    product_id: ProductId
+    delta_quantity: int = Field(ge=1, le=20)
+    target_quantity: int = Field(ge=1, le=100)
+    expected_unit_price: MoneyDecimal
+
+    @field_validator("target_quantity")
+    @classmethod
+    def target_must_cover_delta(cls, value: int, info) -> int:
+        delta = info.data.get("delta_quantity")
+        if isinstance(delta, int) and value < delta:
+            raise ValueError("target quantity cannot be less than the approved delta")
+        return value
+
+
+class CartFillAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["cart_fill"]
+    budget: Optional[MoneyDecimal] = None
+    budget_basis: Literal["proposed_items_subtotal_before_tax_shipping"] = (
+        "proposed_items_subtotal_before_tax_shipping"
+    )
+    items: List[CartMergeItemAction] = Field(min_length=1, max_length=10)
+
+    @field_validator("items")
+    @classmethod
+    def product_ids_must_be_unique(cls, value: List[CartMergeItemAction]) -> List[CartMergeItemAction]:
+        product_ids = [item.product_id.lower() for item in value]
+        if len(product_ids) != len(set(product_ids)):
+            raise ValueError("cart fill actions cannot contain duplicate product ids")
+        return value
+
+
 SellerAction = Annotated[
     Union[
         SetStockAction,

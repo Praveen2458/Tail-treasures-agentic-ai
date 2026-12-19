@@ -238,6 +238,34 @@ class BackendClient:
             operation_name="product creation",
         )
 
+    async def get_cart(self, token: str) -> Dict[str, Any]:
+        """Read the authenticated user's cart without using the mutating validate route."""
+
+        payload = await self._get_json("/api/cart", token=token)
+        if payload is None or not isinstance(payload.get("data"), dict):
+            raise BackendResponseError("Backend cart response had an invalid shape")
+        return payload
+
+    async def add_cart_item(
+        self,
+        token: str,
+        *,
+        product_id: str,
+        quantity: int,
+    ) -> Dict[str, Any]:
+        """Add one approved quantity delta exactly once through the backend cart route."""
+
+        if type(quantity) is not int or quantity < 1 or quantity > 100:
+            raise ValueError("cart item quantity must be an integer between 1 and 100")
+        return await self._write_json(
+            "POST",
+            "/api/cart/items",
+            token=token,
+            payload={"productId": product_id, "quantity": quantity},
+            expected_status=200,
+            operation_name="cart item addition",
+        )
+
     @staticmethod
     def _parse_json(response: httpx.Response) -> Dict[str, Any]:
         try:
