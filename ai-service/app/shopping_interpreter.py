@@ -181,7 +181,12 @@ def _interpret_explicit_add(text: str) -> Optional[ShoppingInterpretation]:
     quoted = re.search(r"[\"']([^\"']{2,100})[\"']", target)
     if quoted:
         target = quoted.group(1)
-    target = re.sub(r"\b(?:quantity|qty)\s+\d+\b|\bx\s*\d+\b|\b\d+\s+units?\b", " ", target, flags=re.IGNORECASE)
+    target = re.sub(
+        r"\b(?:quantity|qty)\s+\d+\b|\bx\s*\d+\b|\b\d+\s+units?\b|\b\d+\s+of\b",
+        " ",
+        target,
+        flags=re.IGNORECASE,
+    )
     target = " ".join(target.strip(" ,;.").split())
     if target.casefold() in {"product", "product id", "item", "item id", "listing", "listing id"}:
         target = ""
@@ -303,6 +308,7 @@ def _extract_quantity(text: str) -> tuple[int, bool]:
         r"\b(?:quantity|qty)\s*(\d+)\b",
         r"\bx\s*(\d+)\b",
         r"\b(\d+)\s+units?\b",
+        r"\b(\d+)\s+of\b",
     ):
         match = re.search(pattern, text)
         if match:

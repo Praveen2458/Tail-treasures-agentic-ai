@@ -1,6 +1,9 @@
 from contextlib import asynccontextmanager
+import logging
 from pathlib import Path
+import time
 from typing import Annotated, AsyncIterable, AsyncIterator
+from uuid import uuid4
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Path as ApiPath, Request
@@ -15,7 +18,7 @@ from app.config import Settings, get_settings
 from app.dependencies import GraphCheckpointerDep, LLMProviderDep, StorageDep
 from app.errors import BackendClientError
 from app.llm.factory import create_llm_provider
-from app.logging_config import configure_logging
+from app.logging_config import configure_logging, log_event
 from app.operation_service import OperationService
 from app.schemas.chat import ChatStreamEvent
 from app.schemas.errors import ErrorResponse
@@ -27,6 +30,7 @@ SERVICE_NAME = "tail-treasures-ai-service"
 SERVICE_VERSION = "0.1.0"
 SERVICE_ROOT = Path(__file__).resolve().parent.parent
 DEMO_FILE = Path(__file__).resolve().parent / "static" / "demo.html"
+logger = logging.getLogger(__name__)
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 OperationIdPath = Annotated[str, ApiPath(pattern=r"^op_[a-f0-9]{32}$")]
@@ -100,7 +104,44 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["X-Request-ID"],
 )
+
+
+@app.middleware("http")
+async def request_logging_middleware(request: Request, call_next):
+    request_id = request.headers.get("X-Request-ID") or uuid4().hex
+    if len(request_id) > 64 or not request_id.replace("-", "").isalnum():
+        request_id = uuid4().hex
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        log_event(
+            logger,
+            "http_request",
+            level=logging.ERROR,
+            request_id=request_id,
+            method=request.method,
+            path=request.url.path,
+            status_code=500,
+            duration_ms=duration_ms,
+        )
+        raise
+
+    duration_ms = round((time.perf_counter() - started) * 1000, 2)
+    response.headers["X-Request-ID"] = request_id
+    log_event(
+        logger,
+        "http_request",
+        request_id=request_id,
+        method=request.method,
+        path=request.url.path,
+        status_code=response.status_code,
+        duration_ms=duration_ms,
+    )
+    return response
 
 
 @app.exception_handler(HTTPException)

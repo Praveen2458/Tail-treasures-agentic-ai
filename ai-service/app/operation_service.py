@@ -6,6 +6,7 @@ from typing import ClassVar, Dict
 from fastapi import HTTPException
 
 from app.backend_client import BackendClient
+from app.logging_config import log_event
 from app.schemas.auth import CurrentUser
 from app.schemas.storage import OperationLedgerEntry, OperationStatus
 from app.seller_executor import SellerOperationExecutor
@@ -76,7 +77,26 @@ class OperationService:
                 return current
 
             entry = await self._owned_operation(operation_id, user)
+            log_event(
+                logger,
+                "operation_approved",
+                operation_id=operation_id,
+                operation_type=entry.operation.operation_type,
+                role=user.role,
+            )
             final_entry = await executor.execute(entry, token=token, user=user)
+            result = final_entry.operation.result or {}
+            log_event(
+                logger,
+                "operation_finished",
+                operation_id=operation_id,
+                operation_type=final_entry.operation.operation_type,
+                status=final_entry.operation.status.value,
+                applied=result.get("applied"),
+                failed=result.get("failed"),
+                conflicted=result.get("conflicted"),
+                skipped=result.get("skipped"),
+            )
             await self._annotate_operation_outcome(final_entry, approved=True)
             return final_entry
 
@@ -108,6 +128,13 @@ class OperationService:
             raise HTTPException(status_code=409, detail="Operation can no longer be rejected")
 
         rejected = await self._owned_operation(operation_id, user)
+        log_event(
+            logger,
+            "operation_rejected",
+            operation_id=operation_id,
+            operation_type=rejected.operation.operation_type,
+            role=user.role,
+        )
         await self._annotate_operation_outcome(rejected, approved=False)
         return rejected
 
@@ -148,6 +175,12 @@ class OperationService:
             },
         )
         expired = await self._storage.get_operation(operation.id)
+        log_event(
+            logger,
+            "operation_expired",
+            operation_id=operation.id,
+            operation_type=operation.operation_type,
+        )
         return expired or entry
 
     async def _annotate_operation_outcome(self, entry: OperationLedgerEntry, *, approved: bool) -> None:
