@@ -19,6 +19,7 @@ from app.shopping_interpreter import ShoppingRequestInterpreter
 from app.shopping_preview import PreparedShoppingOperation, build_shopping_cart_proposal, format_cart_snapshot, prepare_shopping_operation
 from app.shopping_selection import filter_purchasable_products, resolve_explicit_product, select_products_for_constraints
 from app.tools.customer_cart import CustomerCartReadTools
+from app.tools.customer_orders import CustomerOrderInputError, CustomerOrderReadTools
 from app.tools.customer_products import CustomerProductReadTools
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,7 @@ class ShoppingConciergeWorkflow:
     ) -> None:
         self._product_tools = CustomerProductReadTools(backend_client)
         self._cart_tools = CustomerCartReadTools(backend_client)
+        self._order_tools = CustomerOrderReadTools(backend_client)
         self._interpreter = ShoppingRequestInterpreter(llm_provider)
         self._settings = settings
         self._checkpointer = checkpointer
@@ -133,6 +135,35 @@ class ShoppingConciergeWorkflow:
             cart = await self._cart_tools.get_cart(token, user)
             return {"outcome": "assistant", "assistant_text": format_cart_snapshot(cart)}
 
+        async def view_orders_node(state: ShoppingGraphState) -> Dict[str, Any]:
+            interpretation = ShoppingInterpretation.model_validate(state["interpretation"])
+            if interpretation.order_id:
+                try:
+                    order = await self._order_tools.get_my_order_details(
+                        token,
+                        user,
+                        interpretation.order_id,
+                    )
+                except CustomerOrderInputError as exc:
+                    return {"outcome": "assistant", "assistant_text": str(exc)}
+                if order is None:
+                    return {
+                        "outcome": "assistant",
+                        "assistant_text": "I could not find that order on your account.",
+                    }
+                return {"outcome": "assistant", "assistant_text": _format_order_summary(order)}
+
+            snapshot = await self._order_tools.list_my_orders(
+                token,
+                user,
+                limit=10,
+                status=interpretation.order_status,
+            )
+            return {
+                "outcome": "assistant",
+                "assistant_text": _format_order_list(snapshot, status_filter=interpretation.order_status),
+            }
+
         async def prepare_proposal_node(state: ShoppingGraphState) -> Dict[str, Any]:
             interpretation = ShoppingInterpretation.model_validate(state["interpretation"])
             return await self._prepare_cart_proposal(token=token, user=user, interpretation=interpretation)
@@ -143,6 +174,8 @@ class ShoppingConciergeWorkflow:
                 return "product_search"
             if interpretation.kind == ShoppingIntentType.VIEW_CART:
                 return "view_cart"
+            if interpretation.kind == ShoppingIntentType.VIEW_ORDERS:
+                return "view_orders"
             if interpretation.kind == ShoppingIntentType.CART_PROPOSAL:
                 return "prepare_proposal"
             return "finish"
@@ -165,6 +198,7 @@ class ShoppingConciergeWorkflow:
         builder.add_node("interpret", interpret_node)
         builder.add_node("product_search", product_search_node)
         builder.add_node("view_cart", view_cart_node)
+        builder.add_node("view_orders", view_orders_node)
         builder.add_node("prepare_proposal", prepare_proposal_node)
         builder.add_node("finish", finish_node)
         builder.add_edge(START, "interpret")
@@ -174,12 +208,14 @@ class ShoppingConciergeWorkflow:
             {
                 "product_search": "product_search",
                 "view_cart": "view_cart",
+                "view_orders": "view_orders",
                 "prepare_proposal": "prepare_proposal",
                 "finish": "finish",
             },
         )
         builder.add_edge("product_search", END)
         builder.add_edge("view_cart", END)
+        builder.add_edge("view_orders", END)
         builder.add_edge("prepare_proposal", END)
         builder.add_edge("finish", END)
         return builder.compile(checkpointer=self._checkpointer)
@@ -377,3 +413,42 @@ def _money_text(value) -> str:
     if value is None:
         return "0.00"
     return format(round_money(value), "f")
+
+
+def _format_order_summary(order) -> str:
+    label = order.order_number or order.id
+    lines = [
+        f"Order {label} — status: {order.status}"
+        + (f", payment: {order.payment_status}" if order.payment_status else "")
+        + (f", total: ₹{_money_text(order.total)}" if order.total is not None else "")
+        + (f" ({order.created_at[:10]})" if order.created_at else "")
+    ]
+    for item in order.items:
+        price_text = f" — ₹{_money_text(item.unit_price)}" if item.unit_price is not None else ""
+        lines.append(f"- {item.name.content} × {item.quantity}{price_text}")
+    lines.append("Note: I can read order status only and cannot cancel, modify, or place orders.")
+    return "\n".join(lines)
+
+
+def _format_order_list(snapshot, *, status_filter: Optional[str] = None) -> str:
+    if not snapshot.orders:
+        suffix = f" with status '{status_filter}'" if status_filter else ""
+        return f"You have no orders{suffix}."
+    heading = f"Your orders ({len(snapshot.orders)} of {snapshot.total_orders}"
+    if status_filter:
+        heading += f", status: {status_filter}"
+    heading += "):"
+    lines = [heading]
+    for order in snapshot.orders:
+        label = order.order_number or order.id
+        summary = f"- {label}: {order.status}"
+        if order.payment_status:
+            summary += f" (payment: {order.payment_status})"
+        if order.total is not None:
+            summary += f" — ₹{_money_text(order.total)}"
+        summary += f", {order.item_count} item(s)"
+        if order.created_at:
+            summary += f" on {order.created_at[:10]}"
+        lines.append(summary)
+    lines.append("Note: I can read order status only and cannot cancel, modify, or place orders.")
+    return "\n".join(lines)

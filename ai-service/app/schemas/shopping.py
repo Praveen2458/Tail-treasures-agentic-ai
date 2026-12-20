@@ -12,10 +12,14 @@ from app.schemas.products import SellerProductSummary
 class ShoppingIntentType(str, Enum):
     PRODUCT_SEARCH = "product_search"
     VIEW_CART = "view_cart"
+    VIEW_ORDERS = "view_orders"
     CART_PROPOSAL = "cart_proposal"
     CLARIFICATION = "clarification"
     UNSUPPORTED = "unsupported"
     GENERAL_CHAT = "general_chat"
+
+
+OrderStatusFilter = Literal["pending", "processing", "shipped", "delivered", "cancelled"]
 
 
 class ShoppingConstraints(BaseModel):
@@ -101,6 +105,8 @@ class ShoppingInterpretation(BaseModel):
 
     kind: ShoppingIntentType
     constraints: ShoppingConstraints = Field(default_factory=ShoppingConstraints)
+    order_id: Optional[str] = None
+    order_status: Optional[OrderStatusFilter] = None
     clarification_question: Optional[str] = Field(default=None, max_length=1000)
     refusal_reason: Optional[str] = Field(default=None, max_length=1000)
     source: Literal["rules", "llm", "fallback"] = "rules"
@@ -115,12 +121,15 @@ class ShoppingLLMOutput(BaseModel):
     intent: Literal[
         "product_search",
         "view_cart",
+        "view_orders",
         "cart_proposal",
         "clarification",
         "unsupported",
         "general_chat",
     ]
     constraints: ShoppingConstraints = Field(default_factory=ShoppingConstraints)
+    order_id: Optional[str] = None
+    order_status: Optional[OrderStatusFilter] = None
     clarification_question: Optional[str] = Field(default=None, max_length=1000)
     reason: Optional[str] = Field(default=None, max_length=500)
 
@@ -206,3 +215,36 @@ class ShoppingCartProposal(BaseModel):
     warnings: List[str] = Field(default_factory=list)
     uncertain_product_names: List[str] = Field(default_factory=list)
     allergen_conflict_product_names: List[str] = Field(default_factory=list)
+
+
+class CustomerOrderItemSummary(BaseModel):
+    """PII-free summary of one item inside a customer order."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: UntrustedText
+    quantity: int = Field(ge=1)
+    unit_price: Optional[Decimal] = Field(default=None, ge=0)
+
+
+class CustomerOrderSummary(BaseModel):
+    """PII-free order summary; omits shipping address, phone, emails, and transaction IDs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    order_number: Optional[str] = None
+    status: str = "unknown"
+    payment_status: Optional[str] = None
+    total: Optional[Decimal] = Field(default=None, ge=0)
+    item_count: int = Field(default=0, ge=0)
+    items: List[CustomerOrderItemSummary] = Field(default_factory=list)
+    created_at: Optional[str] = None
+
+
+class CustomerOrderListSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    orders: List[CustomerOrderSummary] = Field(default_factory=list)
+    total_orders: int = Field(default=0, ge=0)
+    malformed_order_count: int = Field(default=0, ge=0)

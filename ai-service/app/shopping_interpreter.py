@@ -75,6 +75,10 @@ def interpret_shopping_request_rules(message: str) -> ShoppingInterpretation:
     if not lowered:
         return ShoppingInterpretation(kind=ShoppingIntentType.GENERAL_CHAT)
 
+    if re.search(r"\b(cancel|modify|change|edit|refund)\s+(my\s+)?orders?\b", lowered):
+        return _unsupported(
+            "I can check your order status, but I cannot cancel, modify, or refund orders."
+        )
     if re.search(r"\b(checkout|place\s+(an\s+)?order|buy\s+now|pay|payment|cash\s+on\s+delivery)\b", lowered):
         return _unsupported(
             "I can help fill your cart after approval, but I cannot place orders or handle payment. Please continue through the normal checkout yourself."
@@ -90,6 +94,10 @@ def interpret_shopping_request_rules(message: str) -> ShoppingInterpretation:
 
     if re.search(r"\b(what('| i)s in|show|view|read|summari[sz]e)\s+(my\s+)?cart\b|^\s*my\s+cart\s*\??\s*$", lowered):
         return ShoppingInterpretation(kind=ShoppingIntentType.VIEW_CART)
+
+    order_intent = _interpret_order_status_query(text, lowered)
+    if order_intent is not None:
+        return order_intent
 
     explicit = _interpret_explicit_add(text)
     if explicit is not None:
@@ -130,6 +138,23 @@ def interpret_shopping_request_rules(message: str) -> ShoppingInterpretation:
         )
 
     return ShoppingInterpretation(kind=ShoppingIntentType.GENERAL_CHAT)
+
+
+def _interpret_order_status_query(text: str, lowered: str) -> Optional[ShoppingInterpretation]:
+    mentions_order = bool(
+        re.search(r"\b(where\s+(is|are)\s+my\s+orders?|my\s+orders?|order\s+status|track\s+(my\s+)?order)\b", lowered)
+        or re.search(r"\b(show|list|view|check)\s+(my\s+)?(pending|processing|shipped|delivered|cancelled)?\s*orders?\b", lowered)
+        or (re.search(r"\border\b", lowered) and _OBJECT_ID.search(text))
+    )
+    if not mentions_order:
+        return None
+    id_match = _OBJECT_ID.search(text)
+    status_match = re.search(r"\b(pending|processing|shipped|delivered|cancelled)\b", lowered)
+    return ShoppingInterpretation(
+        kind=ShoppingIntentType.VIEW_ORDERS,
+        order_id=id_match.group(0).lower() if id_match else None,
+        order_status=status_match.group(1) if status_match else None,
+    )
 
 
 def parse_shopping_constraints(text: str) -> ShoppingConstraints:
@@ -476,6 +501,13 @@ class ShoppingRequestInterpreter:
     @staticmethod
     def _convert_model_output(output: ShoppingLLMOutput) -> ShoppingInterpretation:
         intent = ShoppingIntentType(output.intent)
+        if intent == ShoppingIntentType.VIEW_ORDERS:
+            return ShoppingInterpretation(
+                kind=ShoppingIntentType.VIEW_ORDERS,
+                order_id=output.order_id.lower() if output.order_id and _OBJECT_ID.fullmatch(output.order_id) else None,
+                order_status=output.order_status,
+                source="llm",
+            )
         if intent in {
             ShoppingIntentType.PRODUCT_SEARCH,
             ShoppingIntentType.VIEW_CART,

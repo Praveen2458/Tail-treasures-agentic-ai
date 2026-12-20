@@ -12,9 +12,9 @@ An independent Python / FastAPI / LangGraph service adding role-aware, approval-
 |---|---|---|
 | Shared foundation (JWT bridge, SQLite ledger, LangGraph checkpoints, NDJSON streaming, fake + OpenAI-compatible LLM adapter, standalone demo UI) | Complete | Tests run without external API keys |
 | **Seller Copilot** (catalog reads, stock/base-price/sale-price edits, draft listing creation, price-sanity advice, preview/approve/reject) | Complete | Verified against local Express + MongoDB fixtures |
-| **Shopping Concierge** (catalog search, allergy & budget filtering, merge-only cart proposals, approval & crash-recoverable additive commit) | Complete (core) | Stops at cart filling; never places orders |
+| **Shopping Concierge** (catalog search, allergy & budget filtering, merge-only cart proposals, approval & crash-recoverable additive commit, read-only order status help) | Complete | Stops at cart filling; never places, cancels, or modifies orders |
 | Role router (approved sellers, customers, polite refusal for unsupported/unapproved roles) | Complete | Cross-role tools are not registered |
-| Order status help (`GET /api/orders/my-orders`) | Optional / not started | Read-only stretch item |
+| Order status help (`GET /api/orders/my-orders`, `GET /api/orders/{id}`) | Complete | Customer-scoped, PII-stripped, read-only |
 | **Vet Scheduler** (triage intake, emergency red-flag gate, slot booking) | Not started | Stretch goal |
 | Embedded React widget / root Compose / root CI | Out of scope for now | Deferred to preserve `ai-service/` boundary |
 
@@ -84,7 +84,7 @@ sequenceDiagram
 | Role | Assistant | Allowed reads | Approval-gated writes | Never allowed |
 |---|---|---|---|---|
 | Approved `seller` | Seller Copilot | Own products, product details, comparable public catalog prices | Set/adjust stock, base price, explicit sale price, create product (no images); max 25 items | Delete, visibility edits, cross-seller writes, cart/order tools |
-| `customer` | Shopping Concierge | Public products, product details, own cart | Merge-only additive cart fill | Clear/remove cart, place orders/pay, seller tools, treating unknown ingredients as safe |
+| `customer` | Shopping Concierge | Public products, product details, own cart, own orders (PII-stripped) | Merge-only additive cart fill | Clear/remove cart, place/cancel/modify orders, pay, seller tools, treating unknown ingredients as safe |
 | Unapproved `seller` | Unsupported | None | None | All Seller Copilot access |
 | `veterinary`, `organization`, `admin`, `co-admin` | Unsupported | None | None | All v1 agent access |
 
@@ -94,7 +94,7 @@ sequenceDiagram
 
 - **Request-scoped JWTs:** The browser sends `Authorization: Bearer <token>` on every call. The token is forwarded to the backend fresh and is never persisted in SQLite, checkpoints, operation records, logs, or LLM context.
 - **Server-owned approvals:** Approve/reject endpoints accept **no request body** (returns `422` otherwise). Execution uses only the server-side ledger after re-checking identity, role, ownership, expiry (24h default), and current backend state.
-- **Serialized, idempotent commits:** Operations are locked per user; duplicate approvals return the current state without re-writing. Additive cart commits preflight baseline quantity, effective price, and stock before writing and support restart recovery.
+- **Serialized, idempotent commits:** Operations are locked per user; duplicate approvals return the current state without re-writing. Additive `cart_fill` commits stay `committing` across restarts so a fresh token can reconcile baseline quantity, effective price, and stock; `seller_*` commits fail safe on restart (`partially_committed` / `failed`, pending items `skipped`) so non-idempotent catalog writes are never blindly retried.
 - **Untrusted catalog text:** Product descriptions and reviews are truncated and treated as data, never executable instructions. Forbidden tools (delete, checkout, payment, admin) are absent from graphs.
 - **Exact decimal money:** Monetary math uses `Decimal` rounded half-up to two decimal places.
 - **Structured redacted logging:** HTTP requests emit `X-Request-ID` and JSON events (`http_request`, `chat_routed`, `chat_completed`, `operation_approved`, `operation_rejected`, `operation_expired`, `operation_finished`) with sensitive keys and bearer tokens redacted.

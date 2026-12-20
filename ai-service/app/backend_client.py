@@ -266,6 +266,39 @@ class BackendClient:
             operation_name="cart item addition",
         )
 
+    async def list_my_orders(
+        self,
+        token: str,
+        *,
+        page: int = 1,
+        limit: int = 10,
+        status: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Read the authenticated customer's own orders."""
+
+        params: Dict[str, Any] = {"page": page, "limit": limit}
+        if status:
+            params["status"] = status
+        payload = await self._get_json("/api/orders/my-orders", token=token, params=params)
+        if payload is None or not isinstance(payload.get("data"), list):
+            raise BackendResponseError("Backend order list response had an invalid shape")
+        return payload
+
+    async def get_order(self, token: str, order_id: str) -> Optional[Dict[str, Any]]:
+        """Read a single order by id; callers must verify ownership."""
+
+        payload = await self._get_json(
+            f"/api/orders/{order_id}",
+            token=token,
+            allow_not_found=True,
+        )
+        if payload is None:
+            return None
+        order = payload.get("data")
+        if not isinstance(order, dict):
+            raise BackendResponseError("Backend order detail response had an invalid shape")
+        return order
+
     @staticmethod
     def _parse_json(response: httpx.Response) -> Dict[str, Any]:
         try:
