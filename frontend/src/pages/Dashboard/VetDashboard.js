@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { Link } from "react-router-dom";
 import {
@@ -62,8 +62,13 @@ const VetDashboard = () => {
   const [clinicSaving, setClinicSaving] = useState(false);
   const [clinicMessage, setClinicMessage] = useState({ type: "", text: "" });
 
+  const hasLoadedRef = useRef(false);
+
   useEffect(() => {
-    // Only fetch if missing to avoid blocking spinner on every navigation.
+    if (hasLoadedRef.current) return;
+    hasLoadedRef.current = true;
+    // Fetch initial dashboard data once per mount so empty arrays ([])
+    // never re-trigger an infinite refetch loop.
     if (!appointments || appointments.length === 0) dispatch(getVetAppointments());
     if (dashboardType !== "veterinary" && !dashboardLoading) dispatch(getVeterinaryDashboard());
   }, [dispatch, appointments, dashboardType, dashboardLoading]);

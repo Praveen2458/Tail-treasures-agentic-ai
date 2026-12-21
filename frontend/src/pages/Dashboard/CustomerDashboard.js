@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { Link } from "react-router-dom";
 import {
@@ -41,9 +41,13 @@ const CustomerDashboard = () => {
     (state) => state.messages
   );
 
+  const hasLoadedRef = useRef(false);
+
   useEffect(() => {
-    // Only fetch if we don't already have data cached in Redux.
-    // This avoids a full-page loading spinner every time you navigate away and back.
+    if (hasLoadedRef.current) return;
+    hasLoadedRef.current = true;
+    // Fetch initial dashboard data once per mount so empty arrays ([])
+    // never re-trigger an infinite refetch loop.
     if (!orders || orders.length === 0) dispatch(getUserOrders());
     if (!appointments || appointments.length === 0)
       dispatch(getUserAppointments());

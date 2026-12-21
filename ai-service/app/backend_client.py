@@ -95,6 +95,10 @@ class BackendClient:
 
         if response.status_code in (401, 403):
             raise BackendAuthenticationError()
+        if response.status_code == 429:
+            raise BackendUnavailableError(
+                "Backend rate limit reached. Please wait a moment and try again."
+            )
         if response.status_code >= 500:
             raise BackendUnavailableError("Backend returned a server error")
         if response.status_code != 200:

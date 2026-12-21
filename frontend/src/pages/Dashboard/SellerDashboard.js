@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { Link } from "react-router-dom";
 import {
@@ -39,8 +39,13 @@ const SellerDashboard = () => {
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [newStatus, setNewStatus] = useState("");
 
+  const hasLoadedRef = useRef(false);
+
   useEffect(() => {
-    // Only fetch if missing to prevent full-page loading flash on navigation.
+    if (hasLoadedRef.current) return;
+    hasLoadedRef.current = true;
+    // Fetch initial dashboard data once per mount so empty arrays ([])
+    // never re-trigger an infinite refetch loop.
     if (!orders || orders.length === 0) dispatch(getSellerOrders());
     if (dashboardType !== "seller" && !dashboardLoading) dispatch(getSellerDashboard());
   }, [dispatch, orders, dashboardType, dashboardLoading]);
