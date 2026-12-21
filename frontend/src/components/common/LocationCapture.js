@@ -105,7 +105,7 @@ const LocationCapture = ({ onLocationChange, initialLocation = null }) => {
         )}&format=json&limit=1`,
         {
           headers: {
-            "User-Agent": "TailWaggersPetPlatform/1.0",
+            "User-Agent": "TailTreasuresPetPlatform/1.0",
           },
         }
       );

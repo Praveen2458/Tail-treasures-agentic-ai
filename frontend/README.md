@@ -1,6 +1,6 @@
-# Tail Waggers - Frontend
+# Tail Treasures - Frontend
 
-Modern React frontend for the Tail Waggers pet adoption and care platform.
+Modern React frontend for the Tail Treasures pet adoption and care platform.
 
 ## Features..
 
@@ -167,4 +167,4 @@ This project is licensed under the MIT License.
 
 ## Support
 
-For support, email support@tailwaggers.com or visit our contact page.
+For support, email support@tailtreasures.com or visit our contact page.

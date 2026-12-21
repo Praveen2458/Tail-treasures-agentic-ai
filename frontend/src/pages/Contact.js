@@ -271,9 +271,9 @@ const Contact = () => {
               </div>
               <h5 className="fw-bold mb-3">Email Us</h5>
               <p className="text-muted mb-0" style={{ lineHeight: 1.8 }}>
-                support@tailwaggers.com
+                support@tailtreasures.com
                 <br />
-                info@tailwaggers.com
+                info@tailtreasures.com
               </p>
             </Card.Body>
           </Card>

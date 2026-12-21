@@ -18,7 +18,7 @@ const Footer = () => {
         <Row>
           <Col md={4} className="mb-3 mb-md-0">
             <h5 className="mb-3">
-              <span className="fs-4">🐾</span> Tail Waggers
+              <span className="fs-4">🐾</span> Tail Treasures
             </h5>
             <p className="text-light opacity-75 small" style={{ lineHeight: '1.8' }}>
               Connecting loving homes with pets in need. Find your perfect
@@ -230,7 +230,7 @@ const Footer = () => {
             className="text-center text-md-start text-light opacity-75 small mb-2 mb-md-0"
           >
             <p className="mb-0">
-              &copy; {new Date().getFullYear()} Tail Waggers. All rights
+              &copy; {new Date().getFullYear()} Tail Treasures. All rights
               reserved.
             </p>
           </Col>

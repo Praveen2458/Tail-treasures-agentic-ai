@@ -15,7 +15,7 @@ const About = () => {
               <span className="badge bg-white bg-opacity-25 text-white px-3 py-2 rounded-pill mb-3 fw-semibold">
                 <i className="bi bi-info-circle me-1"></i> About Us
               </span>
-              <h1 className="display-4 fw-bold text-white mb-3">About Tail Waggers</h1>
+              <h1 className="display-4 fw-bold text-white mb-3">About Tail Treasures</h1>
               <p className="lead text-white" style={{ opacity: 0.9 }}>
                 We are passionate about connecting pets with loving families and
                 providing comprehensive care for all animals.
@@ -39,7 +39,7 @@ const About = () => {
                     <h2 className="mb-0 fw-bold">Our Mission</h2>
                   </div>
                   <p className="mb-3" style={{ lineHeight: 1.8 }}>
-                    At Tail Waggers, our mission is to create a world where every
+                    At Tail Treasures, our mission is to create a world where every
                     pet finds a loving home and receives the care they deserve. We
                     believe that pets enrich our lives and bring immeasurable joy,
                     and we're committed to making pet adoption accessible and

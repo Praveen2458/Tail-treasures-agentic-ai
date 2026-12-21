@@ -1,4 +1,4 @@
-# Swagger / OpenAPI (From Scratch) — Tail Waggers Backend
+# Swagger / OpenAPI (From Scratch) — Tail Treasures Backend
 
 This guide explains **two different “flows”** in your backend:
 

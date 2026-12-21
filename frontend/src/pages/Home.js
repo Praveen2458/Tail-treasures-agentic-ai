@@ -151,7 +151,7 @@ const Home = () => {
             <span className="badge bg-primary bg-opacity-10 text-primary px-3 py-2 rounded-pill mb-3 fw-semibold">
               <i className="bi bi-award me-1"></i> Our Services
             </span>
-            <h2 className="section-title fw-bold mb-2">Why Choose Tail Waggers?</h2>
+            <h2 className="section-title fw-bold mb-2">Why Choose Tail Treasures?</h2>
             <p className="text-muted mx-auto" style={{ maxWidth: '500px' }}>
               Everything your pet needs, all in one place
             </p>

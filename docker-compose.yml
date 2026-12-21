@@ -18,7 +18,7 @@ services:
     restart: unless-stopped
     ports:
       - "8983:8983"
-    command: solr-precreate tailwaggers
+    command: solr-precreate tailtreasures
 
   backend:
     build:
@@ -36,7 +36,7 @@ services:
       CLIENT_URL: "http://localhost:3000"
       REDIS_URL: "redis://redis:6379"
       REDIS_ENABLED: "true"
-      SOLR_URL: "http://solr:8983/solr/tailwaggers"
+      SOLR_URL: "http://solr:8983/solr/tailtreasures"
       SOLR_ENABLED: "true"
     ports:
       - "5000:5000"

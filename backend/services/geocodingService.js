@@ -8,7 +8,7 @@
 const https = require("https");
 const http = require("http");
 
-const USER_AGENT = "TailWaggersPetPlatform/1.0 (contact@tailwaggers.com)";
+const USER_AGENT = "TailTreasuresPetPlatform/1.0 (contact@tailtreasures.com)";
 let lastRequestTime = 0;
 
 // Enforce 1 request/second rate limit

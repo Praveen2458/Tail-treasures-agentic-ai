@@ -65,7 +65,7 @@ const Navbar = () => {
           className="fw-bold text-primary d-flex align-items-center"
         >
           <span className="fs-4">🐾</span>
-          <span className="ms-2">Tail Waggers</span>
+          <span className="ms-2">Tail Treasures</span>
         </BootstrapNavbar.Brand>
 
         <BootstrapNavbar.Toggle

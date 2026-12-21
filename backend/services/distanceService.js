@@ -37,7 +37,7 @@ const fetchOSRM = (url) => {
     const req = http.get(
       url,
       {
-        headers: { "User-Agent": "TailWaggersPetPlatform/1.0" },
+        headers: { "User-Agent": "TailTreasuresPetPlatform/1.0" },
       },
       (res) => {
         let data = "";
