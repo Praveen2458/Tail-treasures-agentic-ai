@@ -7,6 +7,7 @@ import Footer from "./components/common/Footer";
 import Alert from "./components/common/Alert";
 import ErrorBoundary from "./components/common/ErrorBoundary";
 import ReviewPromptModal from "./components/products/ReviewPromptModal";
+import AiChatWidget from "./components/ai/AiChatWidget";
 import { NotificationProvider } from "./context/NotificationContext";
 import { getCart } from "./redux/slices/cartSlice";
 import { getCurrentUser } from "./redux/slices/authSlice";
@@ -62,6 +63,7 @@ function App() {
             </main>
             <Footer />
             {isAuthenticated && <ReviewPromptModal />}
+            {isAuthenticated && <AiChatWidget />}
           </div>
         </Router>
       </NotificationProvider>
