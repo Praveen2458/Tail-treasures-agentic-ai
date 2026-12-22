@@ -1,4 +1,5 @@
 import logging
+import re
 from dataclasses import dataclass
 from typing import Annotated, AsyncIterator, List, Optional
 
@@ -9,7 +10,15 @@ from app.auth_bridge import AuthContextDep
 from app.backend_client import BackendClient
 from app.config import Settings
 from app.dependencies import LLMProviderDep, StorageDep
-from app.llm.base import LLMMessage, LLMProvider, LLMProviderError, LLMRequest
+from app.llm.base import (
+    CUSTOMER_INSTRUCTIONS,
+    DEFAULT_INSTRUCTIONS,
+    LLMMessage,
+    LLMProvider,
+    LLMProviderError,
+    LLMRequest,
+    SELLER_INSTRUCTIONS,
+)
 from app.logging_config import log_event
 from app.policies.roles import assistant_type_for_identity, unsupported_role_message
 from app.policies.validation import truncate_untrusted_text
@@ -79,25 +88,70 @@ def build_llm_request(prepared: PreparedChat) -> LLMRequest:
         if content:
             conversation.append(LLMMessage(role=message_role, content=content))
 
+    if prepared.identity.role == "seller":
+        instructions = SELLER_INSTRUCTIONS
+    elif prepared.identity.role == "customer":
+        instructions = CUSTOMER_INSTRUCTIONS
+    else:
+        instructions = DEFAULT_INSTRUCTIONS
+
     return LLMRequest(
         purpose="general_chat",
         user_role=prepared.identity.role,
         user_message=prepared.user_message.content,
         conversation=conversation,
-        max_output_tokens=350,
+        instructions=instructions,
+        max_output_tokens=1024,
     )
+
+
+_FAKE_SELLER_CLAIM_RE = re.compile(
+    r"(?:✅[^\n]*(?:stock|price|product|listing|updated|restocked|created)|"
+    r"\bstock\s+(?:has\s+been\s+)?(?:set|updated)\s+to\b|"
+    r"\bold\s+stock\s*\|\s*new\s+stock\b|"
+    r"\bpreview\s*[–—-]\s*(?:restock|update|stock|price|create)\b|"
+    r"\bclick\s+\*{0,2}approve\*{0,2}\s+to\s+execute\b|"
+    r"\bi(?:'ve| have)\s+(?:updated|restocked|changed|created|set)\s+(?:the\s+|your\s+)?(?:stock|price|product|listing))",
+    re.IGNORECASE,
+)
+_FAKE_CUSTOMER_CLAIM_RE = re.compile(
+    r"(?:✅[^\n]*(?:added|cart|updated)|"
+    r"\bi(?:'ve| have)\s+added\b.+\bcart\b|"
+    r"\badded\s+.+\s+to\s+(?:your\s+)?cart\s*[!.:])",
+    re.IGNORECASE,
+)
+
+
+def _hallucination_fallback(assistant_type: str, text: str) -> Optional[str]:
+    if assistant_type == "seller_copilot" and _FAKE_SELLER_CLAIM_RE.search(text):
+        return (
+            "I cannot preview or execute catalog edits in general chat. "
+            "No changes were made. Use an exact command like "
+            "'list all my products', 'set stock of Pro Deshedding Grooming Brush to 45', "
+            "or 'raise the base price of my cat toys under ₹500 by 8%', then click the **Approve** button on the preview card."
+        )
+    if assistant_type == "shopping_concierge" and _FAKE_CUSTOMER_CLAIM_RE.search(text):
+        return (
+            "I cannot modify your cart in general chat. "
+            "No items were added. Tell me the pet type, item or category, and budget "
+            "(for example: 'add dog food and a toy under ₹1500 to my cart'), then click the **Approve** button on the preview card."
+        )
+    return None
 
 
 async def _stream_general_chat(
     prepared: PreparedChat,
     llm_provider: LLMProvider,
     label: str,
+    *,
+    assistant_type: str = "",
 ) -> AsyncIterator[tuple[Optional[ChatStreamEvent], str]]:
+    chunks: List[str] = []
     try:
         async for chunk in llm_provider.stream_text(build_llm_request(prepared)):
             if not chunk:
                 continue
-            yield ChatStreamEvent(type="token", content=chunk), chunk
+            chunks.append(chunk)
     except LLMProviderError:
         logger.warning("LLM provider failed during %s stream", label, exc_info=True)
         yield (
@@ -108,6 +162,25 @@ async def _stream_general_chat(
             ),
             "",
         )
+        return
+
+    full_text = "".join(chunks)
+    fallback = _hallucination_fallback(assistant_type, full_text)
+    if fallback is not None:
+        log_event(
+            logger,
+            "general_chat_hallucination_blocked",
+            level=logging.WARNING,
+            thread_id=prepared.thread.id,
+            assistant=assistant_type,
+        )
+        for start in range(0, len(fallback), 32):
+            piece = fallback[start : start + 32]
+            yield ChatStreamEvent(type="token", content=piece), piece
+        return
+
+    for chunk in chunks:
+        yield ChatStreamEvent(type="token", content=chunk), chunk
 
 
 async def stream_chat_events(
@@ -173,7 +246,12 @@ async def stream_chat_events(
             )
             outcome = result.outcome
             if result.outcome == "general":
-                async for event, chunk in _stream_general_chat(prepared, llm_provider, label):
+                async for event, chunk in _stream_general_chat(
+                    prepared,
+                    llm_provider,
+                    label,
+                    assistant_type=assistant_type,
+                ):
                     if event is None:
                         continue
                     full_response += chunk

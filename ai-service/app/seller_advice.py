@@ -36,6 +36,7 @@ def format_inventory_response(
     scanned_count: int,
     truncated: bool,
     scan_cap: int,
+    max_display: int = 100,
 ) -> str:
     if focus == SellerReadFocus.INVALID_SALE_DATA:
         products = [product for product in products if product.sale_state in _INVALID_DATA_STATES]
@@ -56,7 +57,7 @@ def format_inventory_response(
         SellerReadFocus.INVALID_SALE_DATA: "Products with inconsistent sale data",
     }
     lines = [f"{headings.get(focus, 'Matching seller products')} ({len(products)} found):"]
-    for product in list(products)[:12]:
+    for product in list(products)[:max_display]:
         stock = "unknown" if product.stock is None else str(product.stock)
         price_text = f"base {format_money(product.price)}"
         if product.on_sale:
@@ -66,8 +67,8 @@ def format_inventory_response(
             state_note = f" [{product.sale_state.value}]"
         lines.append(f"- {product_display_name(product)}: stock {stock}, {price_text}{state_note}")
 
-    if len(products) > 12:
-        lines.append(f"…and {len(products) - 12} more. Narrow the question for a complete list.")
+    if len(products) > max_display:
+        lines.append(f"…and {len(products) - max_display} more. Narrow the question for a complete list.")
     if truncated:
         lines.append(
             f"Catalog scan was capped at {scan_cap} products after scanning {scanned_count}; narrow the filter before relying on this as exhaustive."

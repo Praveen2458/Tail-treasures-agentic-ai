@@ -687,3 +687,113 @@ def test_invalid_llm_fallback_output_cannot_create_write_operation(copilot_depen
     assert len(malicious_provider.requests) == 2
     assert backend.updates == []
     assert backend.creates == []
+
+
+def test_list_all_seller_products_does_not_truncate_at_twelve(copilot_dependencies) -> None:
+    install, _, backend, _ = copilot_dependencies
+    backend.products.clear()
+    for index in range(26):
+        product_id = oid(200 + index)
+        backend.products[product_id] = raw_product(
+            product_id,
+            name=f"AI FIXTURE Catalog Item {index:02d}",
+            price=100 + index,
+            stock=index,
+        )
+    # Add a competitor item that must NOT appear.
+    backend.products[OTHER_PRODUCT_ID] = raw_product(
+        OTHER_PRODUCT_ID,
+        seller_id=OTHER_SELLER_ID,
+        name="AI FIXTURE Competitor Only Item",
+    )
+    install()
+
+    with TestClient(app) as client:
+        response = post_chat(client, "list all my products")
+
+    events = parse_events(response)
+    text = "".join(event.get("content") or "" for event in events if event["type"] == "token")
+    assert "(26 found)" in text
+    for index in range(26):
+        assert f"AI FIXTURE Catalog Item {index:02d}" in text
+    assert "AI FIXTURE Competitor Only Item" not in text
+    assert "more. Narrow" not in text
+
+
+def test_bare_product_name_queries_real_catalog_and_blocks_competitor_leak(copilot_dependencies) -> None:
+    install, _, backend, _ = copilot_dependencies
+    brush_id = oid(301)
+    backend.products[brush_id] = raw_product(
+        brush_id,
+        name="Pro Deshedding Grooming Brush",
+        category="grooming",
+        petType="dog",
+        price=699,
+        stock=0,
+    )
+    other_brush_id = oid(309)
+    backend.products[other_brush_id] = raw_product(
+        other_brush_id,
+        seller_id=OTHER_SELLER_ID,
+        name="Orthopedic Memory Foam Dog Bed",
+        category="accessories",
+        petType="dog",
+        price=2199,
+        stock=10,
+    )
+    install()
+
+    with TestClient(app) as client:
+        own = post_chat(client, "Pro Deshedding Grooming Brush")
+        other = post_chat(client, "Orthopedic Memory Foam Dog Bed")
+
+    own_text = "".join(event.get("content") or "" for event in parse_events(own) if event["type"] == "token")
+    other_text = "".join(event.get("content") or "" for event in parse_events(other) if event["type"] == "token")
+    assert "Pro Deshedding Grooming Brush" in own_text
+    assert "stock 0" in own_text
+    assert "699.00" in own_text
+    assert "no matching products" in other_text.lower()
+
+
+def test_seller_general_chat_hallucination_guard_blocks_fake_stock_update(copilot_dependencies) -> None:
+    install, _, backend, _ = copilot_dependencies
+    install()
+    fake_writer = FakeLLMProvider([
+        "✅ **Stock updated**\n- **Pro Deshedding Grooming Brush**: stock set to **45**."
+    ])
+    app.dependency_overrides[get_llm_provider] = lambda: fake_writer
+
+    with TestClient(app) as client:
+        response = post_chat(client, "thanks, can you tell me if that worked?")
+
+    text = "".join(event.get("content") or "" for event in parse_events(response) if event["type"] == "token")
+    assert "✅" not in text
+    assert "No changes were made" in text
+    assert backend.updates == []
+
+
+def test_restock_product_containing_category_word_creates_real_preview(copilot_dependencies) -> None:
+    install, _, backend, _ = copilot_dependencies
+    brush_id = oid(302)
+    backend.products[brush_id] = raw_product(
+        brush_id,
+        name="Pro Deshedding Grooming Brush",
+        category="grooming",
+        petType="dog",
+        price=699,
+        stock=0,
+    )
+    install()
+
+    with TestClient(app) as client:
+        response = post_chat(client, "i want to restock my pro deshedding grooming brush to 45")
+
+    events = parse_events(response)
+    approval = [event for event in events if event["type"] == "approval_required"]
+    assert len(approval) == 1
+    changes = approval[0]["preview"]["changes"]
+    assert len(changes) == 1
+    assert changes[0]["target_id"] == brush_id
+    assert changes[0]["old_value"] == 0
+    assert changes[0]["new_value"] == 45
+    assert backend.updates == []

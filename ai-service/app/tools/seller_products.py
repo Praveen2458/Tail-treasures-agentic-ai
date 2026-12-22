@@ -74,6 +74,16 @@ class SellerProductReadTools:
             scan_cap=scan_cap,
         )
         products = [product for product in scan.products if self._matches_filters(product, filters)]
+        if not products and filters.search:
+            tokens = _search_tokens(filters.search)
+            if len(tokens) >= 2:
+                relaxed = filters.model_copy(update={"search": None})
+                products = [
+                    product
+                    for product in scan.products
+                    if self._matches_filters(product, relaxed)
+                    and all(tok in product.name.content.casefold() for tok in tokens)
+                ]
         return ProductScanResult(
             products=products,
             scanned_count=scan.scanned_count,
@@ -466,3 +476,7 @@ def _within_range(
     if maximum is not None and value > maximum:
         return False
     return True
+
+
+def _search_tokens(text: str) -> List[str]:
+    return [tok for tok in re.findall(r"[a-z0-9]+", text.casefold()) if len(tok) >= 2]

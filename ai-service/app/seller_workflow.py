@@ -1,4 +1,5 @@
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, TypedDict
 
@@ -13,11 +14,11 @@ from app.policies.actions import OperationPreview
 from app.policies.seller_actions import validate_seller_action_batch
 from app.policies.validation import PolicyViolationError, truncate_untrusted_text
 from app.schemas.auth import CurrentUser
-from app.schemas.products import SellerProductSummary
-from app.schemas.seller import SellerIntentType, SellerInterpretation, SellerWriteSpec
+from app.schemas.products import SellerProductFilter, SellerProductSummary
+from app.schemas.seller import SellerIntentType, SellerInterpretation, SellerReadFocus, SellerWriteSpec
 from app.schemas.storage import ChatMessageRecord, OperationItemInput, ThreadRecord
 from app.seller_advice import build_price_sanity_advice, format_inventory_response
-from app.seller_interpreter import SellerRequestInterpreter
+from app.seller_interpreter import SellerRequestInterpreter, is_safe_seller_general_chat
 from app.seller_preview import PreparedSellerOperation, prepare_seller_operation
 from app.tools.seller_products import SellerProductAccessError, SellerProductReadTools
 
@@ -186,6 +187,11 @@ class SellerCopilotWorkflow:
             if interpretation.kind == SellerIntentType.UNSUPPORTED:
                 reason = interpretation.refusal_reason or "That seller catalog operation is not supported."
                 return {"outcome": "unsupported", "assistant_text": reason, "refusal_reason": reason}
+            user_message = state.get("user_message", "")
+            if not is_safe_seller_general_chat(user_message):
+                lookup_result = await self._try_catalog_lookup(token=token, user=user, query=user_message)
+                if lookup_result is not None:
+                    return lookup_result
             return {"outcome": "general", "assistant_text": ""}
 
         builder = StateGraph(SellerGraphState)
@@ -341,6 +347,98 @@ class SellerCopilotWorkflow:
             "operation_type": prepared.operation_type,
         }
 
+    async def _try_catalog_lookup(
+        self,
+        *,
+        token: str,
+        user: CurrentUser,
+        query: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Check the seller's real DB catalog before ever allowing freeform LLM fallback."""
+        cleaned = " ".join(query.strip().split())
+        if len(cleaned) < 2:
+            return None
+        try:
+            scan = await self._read_tools.list_seller_products(
+                token,
+                user,
+                SellerProductFilter(),
+                scan_cap=self._settings.max_scan_results,
+            )
+        except SellerProductAccessError:
+            return None
+
+        needle = cleaned.casefold()
+        exact = [p for p in scan.products if p.name.content.casefold() == needle]
+        if exact:
+            return {
+                "outcome": "assistant",
+                "assistant_text": format_inventory_response(
+                    exact,
+                    focus=SellerReadFocus.ALL,
+                    scanned_count=scan.scanned_count,
+                    truncated=scan.truncated,
+                    scan_cap=scan.scan_cap,
+                ),
+            }
+
+        substring = [p for p in scan.products if needle in p.name.content.casefold()]
+        if substring:
+            return {
+                "outcome": "assistant",
+                "assistant_text": format_inventory_response(
+                    substring,
+                    focus=SellerReadFocus.ALL,
+                    scanned_count=scan.scanned_count,
+                    truncated=scan.truncated,
+                    scan_cap=scan.scan_cap,
+                ),
+            }
+
+        stopwords = {
+            "the", "and", "for", "with", "that", "this", "have", "dont", "don", "even",
+            "products", "product", "items", "item", "catalog", "inventory", "seller",
+            "about", "what", "which", "where", "there", "please", "want", "need", "can",
+            "you", "your", "are", "is", "in", "on", "of", "to", "my", "me", "do",
+        }
+        query_tokens = [
+            tok
+            for tok in re.findall(r"[a-z0-9]+", needle)
+            if len(tok) >= 3 and tok not in stopwords
+        ]
+        if query_tokens:
+            token_matches = []
+            for product in scan.products:
+                name_tokens = set(re.findall(r"[a-z0-9]+", product.name.content.casefold()))
+                overlap = sum(1 for tok in query_tokens if tok in name_tokens)
+                if overlap >= 2 or (len(query_tokens) == 1 and overlap == 1):
+                    token_matches.append((overlap, product))
+            if token_matches:
+                best = max(score for score, _ in token_matches)
+                matched = [p for score, p in token_matches if score == best]
+                return {
+                    "outcome": "assistant",
+                    "assistant_text": format_inventory_response(
+                        matched,
+                        focus=SellerReadFocus.ALL,
+                        scanned_count=scan.scanned_count,
+                        truncated=scan.truncated,
+                        scan_cap=scan.scan_cap,
+                    ),
+                }
+
+        catalog_hint = re.search(
+            r"\b(product|products|item|items|listing|listings|stock|restock|price|prices|catalog|inventory|approve|reject|confirm|brush|food|meal|kibble|treats?|biscuits?|hay|pellets?|seeds?|pouch(?:es)?|gravy|toys?|wand|scratcher|scratching|chews?|rope|shampoo|grooming|comb|clippers?|wipes?|spray|collar|leash|harness|bed|matt?ress|bowl|feeder|rack|litter|crate|cage|carrier|blanket|training|agility|hurdle|puzzle|clicker|health|supplements?|vitamins?|oil|kit|set|accessories)\b",
+            needle,
+        )
+        if catalog_hint:
+            text = (
+                f"I checked your seller catalog ({len(scan.products)} product(s)) and found no matching products for \"{cleaned}\". "
+                "Try asking 'list all my products' or give the exact product name."
+            )
+            return {"outcome": "assistant", "assistant_text": text}
+        return None
+
     @staticmethod
     def _select_products(
         products: Sequence[SellerProductSummary],
@@ -360,11 +458,23 @@ class SellerCopilotWorkflow:
             if exact:
                 matched = exact
             else:
-                matched = [
+                substring = [
                     product
                     for product in matched
                     if search in product.name.content.casefold()
                 ]
+                if substring:
+                    matched = substring
+                else:
+                    tokens = [tok for tok in re.findall(r"[a-z0-9]+", search) if len(tok) >= 2]
+                    if len(tokens) >= 2:
+                        matched = [
+                            product
+                            for product in matched
+                            if all(tok in product.name.content.casefold() for tok in tokens)
+                        ]
+                    else:
+                        matched = []
         return matched
 
     @staticmethod

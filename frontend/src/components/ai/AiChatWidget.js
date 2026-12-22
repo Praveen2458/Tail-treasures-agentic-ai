@@ -2,6 +2,8 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import { useDispatch } from "react-redux";
 import useAuth from "../../hooks/useAuth";
 import { getCart } from "../../redux/slices/cartSlice";
+import { getSellerDashboard } from "../../redux/slices/dashboardSlice";
+import { getProductsBySeller } from "../../redux/slices/productSlice";
 import "./AiChatWidget.css";
 
 const getDefaultAiServiceUrl = () => {
@@ -477,13 +479,18 @@ const AiChatWidget = () => {
         )
       );
 
-      // Sync the live Redux cart immediately after approved cart additions.
+      // Sync live Redux state immediately after approved writes.
       if (
         decision === "approve" &&
-        op.operation_type === "cart_fill" &&
         (nextStatus === "committed" || nextStatus === "partially_committed")
       ) {
-        dispatch(getCart());
+        if (op.operation_type === "cart_fill") {
+          dispatch(getCart());
+        } else if (op.operation_type?.startsWith("seller_")) {
+          const sellerId = user?._id || user?.id;
+          if (sellerId) dispatch(getProductsBySeller(sellerId));
+          dispatch(getSellerDashboard());
+        }
       }
 
       setStatusKind(

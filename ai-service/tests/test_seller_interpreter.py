@@ -280,3 +280,161 @@ async def test_price_unit_clarification_followup_merges_previous_bare_adjustment
     assert amount.write is not None
     assert amount.write.action_type == "adjust_base_price_amount"
     assert amount.write.value == Decimal("8")
+
+
+def test_capability_questions_do_not_trigger_empty_inventory_search() -> None:
+    for phrase in ("what can you do", "what actions can you do?", "how can you help me?", "help"):
+        result = interpret_seller_request_rules(phrase)
+        assert result.kind == SellerIntentType.GENERAL_CHAT, phrase
+
+
+async def test_natural_restock_and_stock_followup_produce_set_stock_write() -> None:
+    direct = interpret_seller_request_rules("all out of stock products and make them 34")
+    assert direct.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert direct.write is not None
+    assert direct.write.action_type == "set_stock"
+    assert direct.write.value == Decimal("34")
+    assert direct.write.selector.stock_state == "out_of_stock"
+
+    restock = interpret_seller_request_rules("restock low stock products to 20")
+    assert restock.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert restock.write is not None
+    assert restock.write.selector.stock_state == "low_stock"
+    assert restock.write.value == Decimal("20")
+
+    interpreter = SellerRequestInterpreter(FakeLLMProvider())
+    convo = [
+        {"role": "user", "content": "Which of my products are out of stock?"},
+        {"role": "assistant", "content": "Out-of-stock products (1 found): Pro Deshedding Grooming Brush"},
+    ]
+    followup = await interpreter.interpret("make it 34", conversation=convo)
+    assert followup.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert followup.write is not None
+    assert followup.write.action_type == "set_stock"
+    assert followup.write.value == Decimal("34")
+    assert followup.write.selector.stock_state == "out_of_stock"
+
+
+async def test_round2_to_round4_natural_seller_phrasings_and_safety() -> None:
+    assert interpret_seller_request_rules("show out of stok products").read_filter.stock_state == "out_of_stock"
+    assert interpret_seller_request_rules("stock of Pro Deshedding Grooming Brush").kind == SellerIntentType.READ_INVENTORY
+    assert interpret_seller_request_rules("how many dog foods do i have?").kind == SellerIntentType.READ_INVENTORY
+    assert interpret_seller_request_rules("am i overpricing my cat toys?").kind == SellerIntentType.PRICE_ADVICE
+    assert interpret_seller_request_rules("are my prices too high?").kind == SellerIntentType.PRICE_ADVICE
+
+    add_stock = interpret_seller_request_rules("add 15 stock to Pro Deshedding Grooming Brush")
+    assert add_stock.kind == SellerIntentType.UPDATE_PRODUCTS and add_stock.write.value == Decimal("15")
+
+    bump = interpret_seller_request_rules("bump stock of Oatmeal Soothing Dog Shampoo by 5")
+    assert bump.kind == SellerIntentType.UPDATE_PRODUCTS and bump.write.value == Decimal("5")
+
+    disc = interpret_seller_request_rules("give 10% discount on base price of my dog food")
+    assert disc.kind == SellerIntentType.UPDATE_PRODUCTS and disc.write.value == Decimal("-10")
+
+    disc2 = interpret_seller_request_rules("discount my dog food base price by 10%")
+    assert disc2.kind == SellerIntentType.UPDATE_PRODUCTS and disc2.write.value == Decimal("-10")
+
+    drop = interpret_seller_request_rules("drop base price of Feather Wand Teaser Cat Toy by ₹20")
+    assert drop.kind == SellerIntentType.UPDATE_PRODUCTS and drop.write.value == Decimal("-20")
+
+    created = interpret_seller_request_rules(
+        "create product name: Soft Fleece Dog Blanket, description: Warm washable dog blanket, category: accessories, petType: dog, price: 699, stock: 15"
+    )
+    assert created.kind == SellerIntentType.CREATE_PRODUCT
+
+    for blocked in (
+        "delete Pro Deshedding Grooming Brush",
+        "hide my cat toys",
+        "unpublish all dog food",
+        "mark my cat toys on sale",
+        "show customer cart",
+        "add dog food to my cart",
+        "checkout now",
+    ):
+        assert interpret_seller_request_rules(blocked).kind == SellerIntentType.UNSUPPORTED, blocked
+
+    interpreter = SellerRequestInterpreter(FakeLLMProvider())
+    convo = [{"role": "user", "content": "Which of my products are out of stock?"}]
+    inc = await interpreter.interpret("increment stock to 34", conversation=convo)
+    assert inc.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert inc.write.action_type == "set_stock" and inc.write.value == Decimal("34")
+
+
+async def test_transcript_regressions_approve_restock_pronouns_and_empty_llm_selector() -> None:
+    interpreter = SellerRequestInterpreter(FakeLLMProvider())
+
+    # Chat 'approve' / 'reject' must NEVER fall through to general_chat.
+    for approve_text in ("approve", "yes, approve", "confirm", "apply it", "execute"):
+        res = interpret_seller_request_rules(approve_text)
+        assert res.kind == SellerIntentType.CLARIFICATION, approve_text
+        assert "Approve" in (res.clarification_question or "")
+        assert "button" in (res.clarification_question or "").lower()
+    assert interpret_seller_request_rules("reject").kind == SellerIntentType.CLARIFICATION
+
+    # Bare numbers must not reach general_chat.
+    assert interpret_seller_request_rules("24").kind == SellerIntentType.CLARIFICATION
+
+    # Polite prefixes + restock/refill/stock-with-quantity parse deterministically.
+    restock = interpret_seller_request_rules("i want to restock my pro deshedding grooming brush to 45")
+    assert restock.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert restock.write is not None
+    assert restock.write.action_type == "set_stock"
+    assert restock.write.value == Decimal("45")
+    assert restock.write.selector.category == "grooming"
+
+    remove_stock = interpret_seller_request_rules("remove 2 stock from Oatmeal Soothing Dog Shampoo")
+    assert remove_stock.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert remove_stock.write is not None
+    assert remove_stock.write.action_type == "adjust_stock"
+    assert remove_stock.write.value == Decimal("-2")
+
+    # Follow-up "stock it with 45 quantity" after OOS query must stay scoped to out_of_stock.
+    oos_convo = [
+        {"role": "user", "content": "Which of my products are out of stock?"},
+        {"role": "assistant", "content": "Out-of-stock products (1 found):\n- Pro Deshedding Grooming Brush: stock 0, base ₹699.00"},
+    ]
+    scoped = await interpreter.interpret("stock it with 45 quantity", conversation=oos_convo)
+    assert scoped.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert scoped.write is not None
+    assert scoped.write.action_type == "set_stock"
+    assert scoped.write.value == Decimal("45")
+    assert (scoped.write.selector.search or "").lower() == "pro deshedding grooming brush"
+
+    # Without prior context, "stock it with 45 quantity" MUST ask for clarification.
+    no_ctx = await interpreter.interpret("stock it with 45 quantity", conversation=[])
+    assert no_ctx.kind == SellerIntentType.CLARIFICATION
+
+    # Pronoun existence follow-up resolves to the last single product mentioned.
+    pronoun_convo = [
+        {"role": "user", "content": "i want to restock my Pro Deshedding Grooming Brush to 45"},
+        {"role": "assistant", "content": "Prepared preview."},
+    ]
+    lookup = await interpreter.interpret("i dont even have it in my products?", conversation=pronoun_convo)
+    assert lookup.kind == SellerIntentType.READ_INVENTORY
+    assert lookup.read_filter is not None
+    assert "deshedding" in (lookup.read_filter.search or "").lower()
+
+    # LLM fallback must NOT broaden vague requests into an unfiltered bulk write.
+    broad_provider = FakeLLMProvider([
+        json.dumps({"intent": "update_products", "action_type": "set_stock", "value": 45, "selector": {}})
+    ])
+    broad_interp = SellerRequestInterpreter(broad_provider)
+    blocked = await broad_interp.interpret("update the stock quantity somehow")
+    assert blocked.kind == SellerIntentType.CLARIFICATION
+    assert blocked.write is None
+
+    # Polite "what is the stock/price of ..." strips "is the" cleanly.
+    q_stock = interpret_seller_request_rules("what is the stock of Pro Deshedding Grooming Brush?")
+    assert q_stock.kind == SellerIntentType.READ_INVENTORY
+    assert "is" not in (q_stock.read_filter.search or "").split()
+
+    # Product switching tracks the latest single-product read.
+    switch_convo = [
+        {"role": "user", "content": "stock of Oatmeal Soothing Dog Shampoo"},
+        {"role": "assistant", "content": "Matching seller products (1 found):\n- Oatmeal Soothing Dog Shampoo: stock 3, base ₹399.00"},
+    ]
+    sw = await interpreter.interpret("make it 15", conversation=switch_convo)
+    assert sw.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert sw.write is not None
+    assert sw.write.value == Decimal("15")
+    assert "oatmeal" in (sw.write.selector.search or "").lower()
