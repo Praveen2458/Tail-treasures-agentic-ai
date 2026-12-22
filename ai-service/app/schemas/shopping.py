@@ -22,6 +22,16 @@ class ShoppingIntentType(str, Enum):
 OrderStatusFilter = Literal["pending", "processing", "shipped", "delivered", "cancelled"]
 
 
+class ShoppingItemRequest(BaseModel):
+    """One requested item slot extracted from natural language (e.g., 'orthopedic bed', 'bowl')."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    category: ProductCategory
+    keywords: List[str] = Field(default_factory=list, max_length=5)
+    label: Optional[str] = Field(default=None, max_length=60)
+
+
 class ShoppingConstraints(BaseModel):
     """Structured customer shopping need, never executable by itself."""
 
@@ -30,6 +40,7 @@ class ShoppingConstraints(BaseModel):
     pet_type: Optional[PetType] = None
     pet_age: Optional[str] = Field(default=None, max_length=40)
     categories: List[ProductCategory] = Field(default_factory=list, max_length=3)
+    requested_items: List[ShoppingItemRequest] = Field(default_factory=list, max_length=6)
     budget: Optional[Decimal] = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     allergens: List[str] = Field(default_factory=list, max_length=5)
     search: Optional[str] = Field(default=None, min_length=2, max_length=100)

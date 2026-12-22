@@ -310,3 +310,138 @@ def test_negated_free_claim_is_not_treated_as_allergy_safe() -> None:
     status, _ = assess_ingredient_safety(misleading, ["chicken"])
 
     assert status == IngredientSafetyStatus.CONFLICT
+
+
+async def test_multiturn_followup_strips_filler_and_carries_context() -> None:
+    interpreter = ShoppingRequestInterpreter(FakeLLMProvider())
+    convo = [
+        {"role": "user", "content": "add some food to my cart"},
+        {"role": "assistant", "content": "What pet type and budget?"},
+    ]
+
+    r1 = await interpreter.interpret("i have a dog and my budget is 1500", conversation=convo)
+    assert r1.kind == ShoppingIntentType.CART_PROPOSAL
+    assert r1.constraints.pet_type == "dog"
+    assert r1.constraints.categories == ["food"]
+    assert r1.constraints.budget == Decimal("1500")
+    assert r1.constraints.search is None
+
+    convo.extend([
+        {"role": "user", "content": "i have a dog and my budget is 1500"},
+        {"role": "assistant", "content": "..."},
+    ])
+    r2 = await interpreter.interpret("ok add any dog food", conversation=convo)
+    assert r2.kind == ShoppingIntentType.CART_PROPOSAL
+    assert r2.constraints.pet_type == "dog"
+    assert r2.constraints.categories == ["food"]
+    assert r2.constraints.budget == Decimal("1500")
+    assert r2.constraints.search is None
+
+    convo.extend([
+        {"role": "user", "content": "ok add any dog food"},
+        {"role": "assistant", "content": "..."},
+    ])
+    r3 = await interpreter.interpret("3000", conversation=convo)
+    assert r3.kind == ShoppingIntentType.CART_PROPOSAL
+    assert r3.constraints.pet_type == "dog"
+    assert r3.constraints.categories == ["food"]
+    assert r3.constraints.budget == Decimal("3000")
+
+    convo.extend([
+        {"role": "user", "content": "3000"},
+        {"role": "assistant", "content": "..."},
+    ])
+    r4 = await interpreter.interpret("add a bowl and a toy too i will increase the budget to 4500", conversation=convo)
+    assert r4.kind == ShoppingIntentType.CART_PROPOSAL
+    assert r4.constraints.pet_type == "dog"
+    assert set(r4.constraints.categories) == {"accessories", "toys"}
+    assert r4.constraints.budget == Decimal("4500")
+    assert r4.constraints.search is None
+
+
+def test_generic_category_add_to_cart_uses_category_proposal() -> None:
+    result = interpret_shopping_request_rules("add some dog food under 1500 to my cart")
+    assert result.kind == ShoppingIntentType.CART_PROPOSAL
+    assert result.constraints.explicit_product_search is None
+    assert result.constraints.pet_type == "dog"
+    assert result.constraints.categories == ["food"]
+    assert result.constraints.budget == Decimal("1500")
+
+
+def test_typos_currency_words_and_pronouns_do_not_poison_search() -> None:
+    r1 = interpret_shopping_request_rules("add food,bowl,toy for a dog withing 5000 rupees")
+    assert r1.kind == ShoppingIntentType.CART_PROPOSAL
+    assert r1.constraints.pet_type == "dog"
+    assert set(r1.constraints.categories) == {"food", "accessories", "toys"}
+    assert r1.constraints.budget == Decimal("5000")
+    assert r1.constraints.search is None
+
+    r2 = interpret_shopping_request_rules("add them to cart")
+    assert r2.kind == ShoppingIntentType.CLARIFICATION
+    assert r2.constraints.explicit_product_search is None
+
+    r3 = interpret_shopping_request_rules("add any alteranatives to cart")
+    assert r3.kind == ShoppingIntentType.CLARIFICATION
+    assert r3.constraints.explicit_product_search is None
+
+
+def test_item_slots_separate_same_category_items_and_avoid_cart_duplicates() -> None:
+    bowl = product(1, name="Stainless Steel Slow Feeder Bowl", category="accessories", pet_type="dog", price="549")
+    bed = product(2, name="Orthopedic Memory Foam Pet Bed", category="accessories", pet_type="all", price="2199")
+    collar = product(3, name="Bow-Tie Festive Pet Collar", category="accessories", pet_type="all", price="349")
+
+    r = interpret_shopping_request_rules("add a bowl, bed and collar for my dog under 5000")
+    assert r.kind == ShoppingIntentType.CART_PROPOSAL
+    assert len(r.constraints.requested_items) == 3
+
+    sel = select_products_for_constraints([bowl, bed, collar], r.constraints)
+    assert [p.name.content for p in sel.selected] == [
+        "Stainless Steel Slow Feeder Bowl",
+        "Orthopedic Memory Foam Pet Bed",
+        "Bow-Tie Festive Pet Collar",
+    ]
+
+    # When bowl is already in cart, asking for "add a bed" MUST pick the bed, not the bowl.
+    r_bed = interpret_shopping_request_rules("add a dog bed under 5000")
+    sel_bed = select_products_for_constraints([bowl, bed, collar], r_bed.constraints, excluded_product_ids=[bowl.id])
+    assert [p.id for p in sel_bed.selected] == [bed.id]
+
+
+def test_space_separated_allergen_and_or_item_slots() -> None:
+    r_allergy = interpret_shopping_request_rules("add chicken free dog food under 2000")
+    assert "chicken" in r_allergy.constraints.allergens
+
+    r_or = interpret_shopping_request_rules("get me a dog leash or harness under 1500")
+    assert r_or.kind == ShoppingIntentType.CART_PROPOSAL
+    assert len(r_or.constraints.requested_items) == 1
+    assert "harness" in r_or.constraints.requested_items[0].keywords
+
+    r_meals = interpret_shopping_request_rules("add dog food under 2000")
+    treats = product(1, name="Baked Peanut Butter Dog Biscuits", category="food", pet_type="dog", price="299")
+    kibble = product(2, name="Lamb & Oats Puppy Kibble", category="food", pet_type="dog", price="949")
+    sel = select_products_for_constraints([treats, kibble], r_meals.constraints)
+    assert [p.id for p in sel.selected] == [kibble.id]
+
+
+async def test_followups_do_not_merge_onto_committed_cart_operations() -> None:
+    interpreter = ShoppingRequestInterpreter(FakeLLMProvider())
+    convo = [
+        {"role": "user", "content": "add food,bowl,toy for a dog under 5000"},
+        {"role": "assistant", "content": "Cart operation op_abc123: Applied all 3 approved cart addition(s)."},
+        {"role": "user", "content": "add a bed"},
+        {"role": "assistant", "content": "Please clarify pet type and budget."},
+    ]
+    result = await interpreter.interpret("for a dog under 5000", conversation=convo)
+    assert result.kind == ShoppingIntentType.CART_PROPOSAL
+    assert [item.label for item in result.constraints.requested_items] == ["bed"]
+
+
+def test_chat_approve_and_reject_text_require_preview_button() -> None:
+    for text in ("approve", "yes, approve", "confirm", "apply it"):
+        result = interpret_shopping_request_rules(text)
+        assert result.kind == ShoppingIntentType.CLARIFICATION, text
+        assert "Approve" in (result.clarification_question or "")
+        assert "button" in (result.clarification_question or "").lower()
+    reject = interpret_shopping_request_rules("reject")
+    assert reject.kind == ShoppingIntentType.CLARIFICATION
+    assert "Reject" in (reject.clarification_question or "")

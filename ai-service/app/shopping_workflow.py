@@ -234,11 +234,38 @@ class ShoppingConciergeWorkflow:
             self._catalog_filter(interpretation, for_proposal=True),
             scan_cap=self._settings.max_scan_results,
         )
+        # Resilient fallback: if a category-based proposal included extra conversational words
+        # or typos in `search` that matched 0 products, retry using only strict structured
+        # filters (pet type, categories, allergens, stock, valid price, and budget).
+        if (
+            not scan.products
+            and constraints.categories
+            and constraints.search
+            and not constraints.explicit_product_id
+            and not constraints.explicit_product_search
+        ):
+            broadened_interpretation = interpretation.model_copy(
+                update={"constraints": constraints.model_copy(update={"search": None})}
+            )
+            scan = await self._product_tools.list_catalog_products(
+                token,
+                user,
+                self._catalog_filter(broadened_interpretation, for_proposal=True),
+                scan_cap=self._settings.max_scan_results,
+            )
+            constraints = broadened_interpretation.constraints
         if scan.truncated:
             question = (
                 f"The public catalog scan reached the safety cap of {scan.scan_cap} products. Please narrow the product need by pet type, category, or product name before I create a cart preview."
             )
             return {"outcome": "clarification", "assistant_text": question, "clarification_question": question}
+
+        cart = await self._cart_tools.get_cart(token, user)
+        existing_ids = [
+            item.product_id
+            for item in cart.items
+            if item.product_id and item.quantity is not None and item.quantity > 0
+        ]
 
         explicit = bool(constraints.explicit_product_id or constraints.explicit_product_search)
         uncertain_names: List[str] = []
@@ -266,7 +293,12 @@ class ShoppingConciergeWorkflow:
                 }
             selected = [product]
         else:
-            selection = select_products_for_constraints(scan.products, constraints)
+            excluded = None if constraints.quantity_is_additive else existing_ids
+            selection = select_products_for_constraints(
+                scan.products,
+                constraints,
+                excluded_product_ids=excluded,
+            )
             uncertain_names = selection.uncertain_excluded_names
             conflict_names = selection.allergen_excluded_names
             if selection.failure_reason:
@@ -274,7 +306,6 @@ class ShoppingConciergeWorkflow:
                 return {"outcome": "assistant", "assistant_text": text}
             selected = selection.selected
 
-        cart = await self._cart_tools.get_cart(token, user)
         proposal, error = build_shopping_cart_proposal(
             selected,
             constraints=constraints,

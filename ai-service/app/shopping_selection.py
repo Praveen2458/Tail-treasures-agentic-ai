@@ -78,12 +78,15 @@ def filter_purchasable_products(
 def select_products_for_constraints(
     products: Sequence[SellerProductSummary],
     constraints: ShoppingConstraints,
+    *,
+    excluded_product_ids: Optional[Sequence[str]] = None,
 ) -> ProductSelectionOutcome:
     outcome = filter_purchasable_products(products, constraints)
     candidates = outcome.selected
     outcome.selected = []
+    excluded_ids = {pid.lower() for pid in (excluded_product_ids or ())}
 
-    if constraints.search:
+    if constraints.search and not constraints.requested_items:
         needle = constraints.search.casefold()
         candidates = [
             product
@@ -98,17 +101,57 @@ def select_products_for_constraints(
         ]
 
     chosen: List[SellerProductSummary] = []
+    chosen_ids: set[str] = set()
     missing: List[ProductCategory] = []
-    if constraints.categories:
+
+    if constraints.requested_items:
+        age_term = constraints.pet_age if constraints.pet_age in {"puppy", "kitten", "senior"} else None
+        for req in constraints.requested_items:
+            slot_candidates = [p for p in candidates if p.category == req.category and p.id not in chosen_ids]
+            if req.keywords:
+                kw_matches = [p for p in slot_candidates if _matches_keywords(p, req.keywords)]
+                if not kw_matches:
+                    # Also check across all categories if the keyword uniquely identifies a product
+                    # (e.g. "puppy" or "orthopedic bed").
+                    kw_matches = [
+                        p for p in candidates if p.id not in chosen_ids and _matches_keywords(p, req.keywords)
+                    ]
+                slot_candidates = kw_matches
+            # Prefer life-stage matches (e.g. "kitten wet food" -> Kitten Gravy Pouches) when present.
+            if age_term and req.category in {"food", "health"}:
+                age_matches = [p for p in slot_candidates if _matches_keywords(p, [age_term])]
+                if age_matches:
+                    slot_candidates = age_matches
+            # Prefer items NOT already in cart when building a fresh proposal.
+            fresh_candidates = [p for p in slot_candidates if p.id not in excluded_ids]
+            prefer_meals = req.label == "food"
+            best = _best_product(
+                fresh_candidates or slot_candidates,
+                constraints.pet_type,
+                req.keywords,
+                prefer_meals=prefer_meals,
+            )
+            if best is None:
+                if req.category not in missing:
+                    missing.append(req.category)
+            else:
+                chosen.append(best)
+                chosen_ids.add(best.id)
+    elif constraints.categories:
         for category in constraints.categories:
-            category_candidates = [product for product in candidates if product.category == category]
-            best = _best_product(category_candidates, constraints.pet_type)
+            category_candidates = [
+                product for product in candidates if product.category == category and product.id not in chosen_ids
+            ]
+            fresh_candidates = [p for p in category_candidates if p.id not in excluded_ids]
+            best = _best_product(fresh_candidates or category_candidates, constraints.pet_type)
             if best is None:
                 missing.append(category)
             else:
                 chosen.append(best)
+                chosen_ids.add(best.id)
     else:
-        best = _best_product(candidates, constraints.pet_type)
+        fresh_candidates = [p for p in candidates if p.id not in excluded_ids]
+        best = _best_product(fresh_candidates or candidates, constraints.pet_type)
         if best is not None:
             chosen.append(best)
 
@@ -241,17 +284,36 @@ def _is_purchasable_product(product: SellerProductSummary) -> bool:
     )
 
 
+def _matches_keywords(product: SellerProductSummary, keywords: Sequence[str]) -> bool:
+    name_text = product.name.content.casefold()
+    full_text = f"{product.name.content} {product.description.content}".casefold()
+    return any(kw.casefold() in name_text or kw.casefold() in full_text for kw in keywords if kw)
+
+
 def _best_product(
     products: Sequence[SellerProductSummary],
     pet_type,
+    keywords: Optional[Sequence[str]] = None,
+    *,
+    prefer_meals: bool = False,
 ) -> Optional[SellerProductSummary]:
     if not products:
         return None
 
     def sort_key(product: SellerProductSummary):
+        name_text = product.name.content.casefold()
+        kw_in_name = 0 if (keywords and any(kw.casefold() in name_text for kw in keywords if kw)) else 1
+        # When the customer asked for generic "food" (not treats/biscuits), prefer full meals/kibble/wet food.
+        is_treat = (
+            1
+            if (prefer_meals and any(w in name_text for w in ("treat", "biscuit", "cookie", "snack")))
+            else 0
+        )
         exact_pet = 0 if pet_type is not None and product.pet_type == pet_type else 1
         rating = product.average_rating or Decimal("0")
         return (
+            kw_in_name,
+            is_treat,
             exact_pet,
             product.effective_price or Decimal("999999999"),
             -rating,
