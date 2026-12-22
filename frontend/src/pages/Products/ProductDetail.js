@@ -300,10 +300,26 @@ const ProductDetail = () => {
             </div>
 
             <h3
-              className="fw-bold mb-3 d-flex align-items-center gap-2"
+              className="fw-bold mb-3 d-flex align-items-center gap-2 flex-wrap"
               style={{ color: "var(--primary-600)" }}
             >
-              {formatCurrency(product.price)}
+              {(() => {
+                const hasValidSale =
+                  product.onSale &&
+                  typeof product.salePrice === "number" &&
+                  product.salePrice > 0 &&
+                  product.salePrice < product.price;
+                return (
+                  <>
+                    <span>{formatCurrency(hasValidSale ? product.salePrice : product.price)}</span>
+                    {hasValidSale && (
+                      <span className="text-muted text-decoration-line-through fs-5 fw-normal">
+                        {formatCurrency(product.price)}
+                      </span>
+                    )}
+                  </>
+                );
+              })()}
               {product.discountPercent > 0 && (
                 <span
                   style={{

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Container, Row, Col, Form, Button, InputGroup } from "react-bootstrap";
+import { Container, Row, Col, Form, Button, InputGroup, Pagination } from "react-bootstrap";
 import { useDispatch, useSelector } from "react-redux";
 import { getProducts } from "../../redux/slices/productSlice";
 import ProductCard from "../../components/common/ProductCard";
@@ -9,7 +9,7 @@ import { PRODUCT_CATEGORIES } from "../../utils/constants";
 
 const ProductList = () => {
   const dispatch = useDispatch();
-  const { products, isLoading, isError, message } = useSelector(
+  const { products, pagination, isLoading, isError, message } = useSelector(
     (state) => state.products
   );
 
@@ -19,7 +19,15 @@ const ProductList = () => {
     minPrice: "",
     maxPrice: "",
     inStock: false,
+    page: 1,
   });
+
+  const currentPage = pagination?.currentPage || pagination?.page || filters.page || 1;
+  const totalPages = pagination?.totalPages || pagination?.pages || 1;
+  const totalProducts = pagination?.totalProducts || pagination?.total || products.length;
+  const perPage = pagination?.perPage || pagination?.limit || 12;
+  const rangeStart = totalProducts === 0 ? 0 : (currentPage - 1) * perPage + 1;
+  const rangeEnd = Math.min(currentPage * perPage, totalProducts);
 
   // Track if this is initial load - only true when no cached data exists
   const initialLoadRef = useRef(products.length === 0);
@@ -57,7 +65,14 @@ const ProductList = () => {
     setFilters((prev) => ({
       ...prev,
       [name]: type === "checkbox" ? checked : value,
+      page: 1,
     }));
+  };
+
+  const handlePageChange = (nextPage) => {
+    if (nextPage < 1 || nextPage > totalPages || nextPage === currentPage) return;
+    setFilters((prev) => ({ ...prev, page: nextPage }));
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const handleReset = () => {
@@ -67,6 +82,7 @@ const ProductList = () => {
       minPrice: "",
       maxPrice: "",
       inStock: false,
+      page: 1,
     });
   };
 
@@ -131,7 +147,7 @@ const ProductList = () => {
                 name="minPrice"
                 value={filters.minPrice}
                 onChange={handleFilterChange}
-                placeholder="$0"
+                placeholder="₹0"
                 min="0"
               />
             </Form.Group>
@@ -145,7 +161,7 @@ const ProductList = () => {
                 name="maxPrice"
                 value={filters.maxPrice}
                 onChange={handleFilterChange}
-                placeholder="$1000"
+                placeholder="₹1000"
                 min="0"
               />
             </Form.Group>
@@ -197,7 +213,7 @@ const ProductList = () => {
       {products && products.length > 0 ? (
         <>
           <div className="mb-3 text-muted">
-            Found {products.length} product{products.length !== 1 ? "s" : ""}
+            Showing {rangeStart}–{rangeEnd} of {totalProducts} product{totalProducts !== 1 ? "s" : ""}
           </div>
           <Row className="g-4">
             {products.map((product, index) => (
@@ -206,8 +222,32 @@ const ProductList = () => {
               </Col>
             ))}
           </Row>
+
+          {totalPages > 1 && (
+            <div className="d-flex justify-content-center mt-4">
+              <Pagination>
+                <Pagination.Prev
+                  disabled={currentPage <= 1}
+                  onClick={() => handlePageChange(currentPage - 1)}
+                />
+                {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
+                  <Pagination.Item
+                    key={pageNum}
+                    active={pageNum === currentPage}
+                    onClick={() => handlePageChange(pageNum)}
+                  >
+                    {pageNum}
+                  </Pagination.Item>
+                ))}
+                <Pagination.Next
+                  disabled={currentPage >= totalPages}
+                  onClick={() => handlePageChange(currentPage + 1)}
+                />
+              </Pagination>
+            </div>
+          )}
         </>
-      ) : !isLoading || products.length > 0 ? null : (
+      ) : isLoading ? null : (
         <div className="empty-state text-center py-5">
           <div className="mb-3" style={{ fontSize: '3rem' }}>📦</div>
           <h5 className="fw-bold text-muted">No Products Found</h5>

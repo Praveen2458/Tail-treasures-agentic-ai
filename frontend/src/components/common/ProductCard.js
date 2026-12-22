@@ -31,8 +31,16 @@ const ProductCard = ({ product }) => {
     numReviews,
     averageRating,
     totalReviews,
+    onSale,
+    salePrice,
     discountPercent,
   } = product;
+
+  const hasValidSale =
+    onSale &&
+    typeof salePrice === "number" &&
+    salePrice > 0 &&
+    salePrice < price;
 
   const displayRating = averageRating || rating || 0;
   const displayReviewCount = totalReviews || numReviews || 0;
@@ -149,8 +157,13 @@ const ProductCard = ({ product }) => {
           <span className="text-muted small">({displayReviewCount})</span>
         </div>
 
-        <Card.Text className="h5 fw-bold mb-3" style={{ color: 'var(--primary-600)' }}>
-          {formatCurrency(price)}
+        <Card.Text className="h5 fw-bold mb-3 d-flex align-items-baseline gap-2" style={{ color: 'var(--primary-600)' }}>
+          <span>{formatCurrency(hasValidSale ? salePrice : price)}</span>
+          {hasValidSale && (
+            <span className="text-muted text-decoration-line-through small fw-normal">
+              {formatCurrency(price)}
+            </span>
+          )}
         </Card.Text>
 
         <div className="mt-auto d-grid gap-2">

@@ -212,7 +212,7 @@ const PetList = () => {
             </Col>
           ))}
         </Row>
-      ) : !isLoading || pets.length > 0 ? null : (
+      ) : isLoading ? null : (
         <div className="empty-state text-center py-5">
           <div className="mb-3" style={{ fontSize: '3rem' }}>🐾</div>
           <h5 className="fw-bold text-muted">No Pets Found</h5>
