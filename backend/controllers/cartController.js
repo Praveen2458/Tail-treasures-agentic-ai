@@ -69,8 +69,13 @@ exports.addToCart = async (req, res) => {
       (item) => item.product.toString() === productId
     );
 
-    // Determine the price (sale price or regular price)
-    const price = product.onSale ? product.salePrice : product.price;
+    // Determine the effective price safely (guard against missing/invalid salePrice)
+    const hasValidSale =
+      product.onSale &&
+      typeof product.salePrice === "number" &&
+      product.salePrice > 0 &&
+      product.salePrice < product.price;
+    const price = hasValidSale ? product.salePrice : product.price;
 
     if (existingItemIndex > -1) {
       const newQuantity = cart.items[existingItemIndex].quantity + quantity;

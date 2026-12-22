@@ -69,6 +69,10 @@ class BackendClient:
 
         if response.status_code in (401, 403):
             raise BackendAuthenticationError()
+        if response.status_code == 429:
+            raise BackendUnavailableError(
+                "Backend rate limit reached. Please wait a moment and try again."
+            )
         if response.status_code == 404 and allow_not_found:
             return None
         if response.status_code >= 500:
@@ -172,6 +176,10 @@ class BackendClient:
         response = await self._send_json(method, path, token=token, payload=payload)
         if response.status_code in (401, 403):
             raise BackendAuthenticationError()
+        if response.status_code == 429:
+            raise BackendUnavailableError(
+                "Backend rate limit reached. Please wait a moment and try again."
+            )
         if response.status_code >= 500:
             raise BackendUnavailableError("Backend returned a server error during write")
         if response.status_code != expected_status:

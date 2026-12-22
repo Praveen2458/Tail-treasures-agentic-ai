@@ -6,7 +6,7 @@ const Product = require("../models/Product");
 // @access  Private
 exports.getCheckoutSummary = async (req, res) => {
   try {
-    const cart = await Cart.findOne({ user: req.user._id }).populate({
+    const cart = await Cart.findOne({ customer: req.user._id }).populate({
       path: "items.product",
       select: "name price salePrice onSale mainImage stock seller",
       populate: {
@@ -137,7 +137,7 @@ exports.validateCheckout = async (req, res) => {
     }
 
     // Validate cart one more time
-    const cart = await Cart.findOne({ user: req.user._id }).populate(
+    const cart = await Cart.findOne({ customer: req.user._id }).populate(
       "items.product"
     );
 
