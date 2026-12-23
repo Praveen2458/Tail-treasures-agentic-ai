@@ -423,8 +423,17 @@ exports.updateOrderStatus = async (req, res) => {
         } catch (err) {
           console.error("Cancellation financial reversal error:", err);
         }
+        order.paymentStatus = "refunded";
       }
-      order.paymentStatus = "refunded";
+
+      // Restore product stock when an order is cancelled via status update
+      for (const item of order.items) {
+        if (item.product) {
+          await Product.findByIdAndUpdate(item.product, {
+            $inc: { stock: item.quantity },
+          });
+        }
+      }
     }
 
     await order.save();
