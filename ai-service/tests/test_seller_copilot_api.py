@@ -797,3 +797,56 @@ def test_restock_product_containing_category_word_creates_real_preview(copilot_d
     assert changes[0]["old_value"] == 0
     assert changes[0]["new_value"] == 45
     assert backend.updates == []
+
+
+def test_title_with_mismatched_category_word_still_matches_read_and_write(copilot_dependencies) -> None:
+    install, _, backend, _ = copilot_dependencies
+    treats_id = oid(303)
+    backend.products[treats_id] = raw_product(
+        treats_id,
+        name="Freeze-Dried Salmon Training Treats",
+        category="food",
+        petType="all",
+        price=499,
+        stock=34,
+    )
+    install()
+
+    with TestClient(app) as client:
+        read_res = post_chat(client, "stock of Freeze-Dried Salmon Training Treats")
+        write_res = post_chat(client, "restock Freeze-Dried Salmon Training Treats to 50")
+
+    read_text = "".join(e.get("content") or "" for e in parse_events(read_res) if e["type"] == "token")
+    assert "Freeze-Dried Salmon Training Treats" in read_text
+    assert "stock 34" in read_text
+
+    approvals = [e for e in parse_events(write_res) if e["type"] == "approval_required"]
+    assert len(approvals) == 1
+    assert approvals[0]["preview"]["changes"][0]["target_id"] == treats_id
+    assert approvals[0]["preview"]["changes"][0]["new_value"] == 50
+    assert backend.updates == []
+
+
+def test_stock_bound_and_extremum_queries_return_exact_products(copilot_dependencies) -> None:
+    install, _, backend, _ = copilot_dependencies
+    backend.products.clear()
+    backend.products[oid(401)] = raw_product(oid(401), name="Low Item", stock=3, price=199)
+    backend.products[oid(402)] = raw_product(oid(402), name="Mid Item", stock=18, price=499)
+    backend.products[oid(403)] = raw_product(oid(403), name="High Item", stock=55, price=999)
+    install()
+
+    with TestClient(app) as client:
+        lt10 = post_chat(client, "does any of my products have stock less than 10?")
+        lt20 = post_chat(client, "does any of my products have stock less than 20?")
+        lowest = post_chat(client, "which product has lowest stock?")
+        highest = post_chat(client, "which product has highest stock?")
+
+    lt10_text = "".join(e.get("content") or "" for e in parse_events(lt10) if e["type"] == "token")
+    lt20_text = "".join(e.get("content") or "" for e in parse_events(lt20) if e["type"] == "token")
+    low_text = "".join(e.get("content") or "" for e in parse_events(lowest) if e["type"] == "token")
+    high_text = "".join(e.get("content") or "" for e in parse_events(highest) if e["type"] == "token")
+
+    assert "Low Item" in lt10_text and "Mid Item" not in lt10_text and "High Item" not in lt10_text
+    assert "Low Item" in lt20_text and "Mid Item" in lt20_text and "High Item" not in lt20_text
+    assert "Low Item" in low_text and "High Item" not in low_text
+    assert "High Item" in high_text and "Low Item" not in high_text

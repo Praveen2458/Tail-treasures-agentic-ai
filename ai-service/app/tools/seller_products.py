@@ -84,6 +84,17 @@ class SellerProductReadTools:
                     if self._matches_filters(product, relaxed)
                     and all(tok in product.name.content.casefold() for tok in tokens)
                 ]
+                # If a product title contains a category/pet word that differs from its
+                # stored DB metadata (e.g. "Freeze-Dried Salmon Training Treats" stored
+                # under category="food"), fall back to matching all title tokens.
+                if not products and (filters.category is not None or filters.pet_type is not None):
+                    broad = filters.model_copy(update={"search": None, "category": None, "pet_type": None})
+                    products = [
+                        product
+                        for product in scan.products
+                        if self._matches_filters(product, broad)
+                        and all(tok in product.name.content.casefold() for tok in tokens)
+                    ]
         return ProductScanResult(
             products=products,
             scanned_count=scan.scanned_count,
@@ -417,6 +428,14 @@ class SellerProductReadTools:
             return False
         if filters.stock_state == "low_stock" and not (
             product.stock is not None and 0 < product.stock <= filters.low_stock_threshold
+        ):
+            return False
+        if filters.min_stock is not None and not (
+            product.stock is not None and product.stock >= filters.min_stock
+        ):
+            return False
+        if filters.max_stock is not None and not (
+            product.stock is not None and product.stock <= filters.max_stock
         ):
             return False
 

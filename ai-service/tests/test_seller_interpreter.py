@@ -438,3 +438,98 @@ async def test_transcript_regressions_approve_restock_pronouns_and_empty_llm_sel
     assert sw.write is not None
     assert sw.write.value == Decimal("15")
     assert "oatmeal" in (sw.write.selector.search or "").lower()
+
+    # "Check my prices" must route to PRICE_ADVICE with no bogus search="check".
+    chk_prices = interpret_seller_request_rules("Check my prices")
+    assert chk_prices.kind == SellerIntentType.PRICE_ADVICE
+    assert chk_prices.read_filter is not None
+    assert chk_prices.read_filter.search is None
+
+    chk_products = interpret_seller_request_rules("check my products")
+    assert chk_products.kind == SellerIntentType.READ_INVENTORY
+    assert chk_products.read_filter is not None
+    assert chk_products.read_filter.search is None
+
+
+async def test_stock_bounds_extremum_and_multiturn_increment_memory() -> None:
+    interpreter = SellerRequestInterpreter(FakeLLMProvider())
+
+    # Exact numeric stock bounds (strict "< 10" => max_stock=9, "< 20" => max_stock=19, "> 30" => min_stock=31)
+    lt10 = interpret_seller_request_rules("does any of my products have stock less than 10?")
+    assert lt10.kind == SellerIntentType.READ_INVENTORY
+    assert lt10.read_filter is not None and lt10.read_filter.max_stock == 9
+
+    lt20 = interpret_seller_request_rules("ok does any of my products have stock less than 20?")
+    assert lt20.kind == SellerIntentType.READ_INVENTORY
+    assert lt20.read_filter is not None and lt20.read_filter.max_stock == 19
+
+    gt30 = interpret_seller_request_rules("show products with stock more than 30")
+    assert gt30.kind == SellerIntentType.READ_INVENTORY
+    assert gt30.read_filter is not None and gt30.read_filter.min_stock == 31
+
+    lte10 = interpret_seller_request_rules("products with stock at most 10")
+    assert lte10.read_filter is not None and lte10.read_filter.max_stock == 10
+
+    between = interpret_seller_request_rules("products with stock between 10 and 30")
+    assert between.read_filter is not None
+    assert between.read_filter.min_stock == 10 and between.read_filter.max_stock == 30
+
+    # Extremum queries
+    assert interpret_seller_request_rules("which product has lowest stock").read_focus == SellerReadFocus.LOWEST_STOCK
+    assert interpret_seller_request_rules("which product has highest stock?").read_focus == SellerReadFocus.HIGHEST_STOCK
+    assert interpret_seller_request_rules("cheapest product").read_focus == SellerReadFocus.LOWEST_PRICE
+    assert interpret_seller_request_rules("most expensive product").read_focus == SellerReadFocus.HIGHEST_PRICE
+
+    # "increment its stock by 20" after single-product read resolves in 1 turn!
+    single_convo = [
+        {"role": "user", "content": "products having less than 10 units of stock"},
+        {"role": "assistant", "content": "Products with stock <= 9 (1 found):\n- Oatmeal Soothing Dog Shampoo: stock 3, base ₹399.00"},
+    ]
+    inc_its = await interpreter.interpret("increment its stock by 20", conversation=single_convo)
+    assert inc_its.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert inc_its.write is not None
+    assert inc_its.write.action_type == "adjust_stock"
+    assert inc_its.write.value == Decimal("20")
+    assert "oatmeal" in (inc_its.write.selector.search or "").lower()
+
+    # Multi-turn: assistant asks "Which product's stock should be incremented by 20 units?", user replies product name
+    ask_prod_convo = [
+        {"role": "user", "content": "increment its stock by 20 units"},
+        {"role": "assistant", "content": "Which product's stock should be incremented by 20 units?"},
+    ]
+    resolved_prod = await interpreter.interpret("Oatmeal Soothing Dog Shampoo", conversation=ask_prod_convo)
+    assert resolved_prod.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert resolved_prod.write is not None
+    assert resolved_prod.write.action_type == "adjust_stock"
+    assert resolved_prod.write.value == Decimal("20")
+    assert "oatmeal" in (resolved_prod.write.selector.search or "").lower()
+
+    # Multi-turn: user asks "increment stock of Oatmeal Soothing Dog Shampoo", assistant asks "By how much?", user replies "20"
+    ask_amt_convo = [
+        {"role": "user", "content": "increment stock of Oatmeal Soothing Dog Shampoo"},
+        {"role": "assistant", "content": 'By how much should I increment the stock of "oatmeal soothing dog shampoo"?'},
+    ]
+    resolved_amt = await interpreter.interpret("20", conversation=ask_amt_convo)
+    assert resolved_amt.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert resolved_amt.write is not None
+    assert resolved_amt.write.action_type == "adjust_stock"
+    assert resolved_amt.write.value == Decimal("20")
+    assert "oatmeal" in (resolved_amt.write.selector.search or "").lower()
+
+    # Single-line flattened history (as produced by truncate_untrusted_text in SellerCopilotWorkflow!)
+    flat_convo = [
+        {"role": "user", "content": "ok does any of my products have stock less than 20?"},
+        {"role": "assistant", "content": "Products with stock <= 19 (1 found): - Duck & Green Pea Limited Ingredient Dog Food: stock 18, base ₹1599.00"},
+    ]
+    flat_inc = await interpreter.interpret("increment its stock by 20", conversation=flat_convo)
+    assert flat_inc.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert flat_inc.write is not None
+    assert flat_inc.write.value == Decimal("20")
+    assert "duck" in (flat_inc.write.selector.search or "").lower()
+
+    # Multi-product flattened history must NOT pick a single product falsely!
+    flat_multi = [
+        {"role": "user", "content": "show my products"},
+        {"role": "assistant", "content": "Matching seller products (2 found): - Oatmeal Soothing Dog Shampoo: stock 3, base ₹399.00 - Pro Deshedding Grooming Brush: stock 0, base ₹699.00"},
+    ]
+    assert SellerRequestInterpreter._last_referenced_product_name(flat_multi) is None

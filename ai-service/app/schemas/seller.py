@@ -22,6 +22,10 @@ class SellerReadFocus(str, Enum):
     ALL = "all"
     OUT_OF_STOCK = "out_of_stock"
     LOW_STOCK = "low_stock"
+    LOWEST_STOCK = "lowest_stock"
+    HIGHEST_STOCK = "highest_stock"
+    LOWEST_PRICE = "lowest_price"
+    HIGHEST_PRICE = "highest_price"
     ON_SALE = "on_sale"
     INVALID_SALE_DATA = "invalid_sale_data"
 
@@ -50,6 +54,8 @@ class SellerProductSelector(BaseModel):
     on_sale: Optional[bool] = None
     stock_state: Literal["any", "in_stock", "out_of_stock", "low_stock"] = "any"
     low_stock_threshold: int = Field(default=3, ge=1, le=100)
+    min_stock: Optional[int] = Field(default=None, ge=0, le=1_000_000)
+    max_stock: Optional[int] = Field(default=None, ge=0, le=1_000_000)
     min_base_price: Optional[Decimal] = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     max_base_price: Optional[Decimal] = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     min_effective_price: Optional[Decimal] = Field(default=None, ge=0, max_digits=12, decimal_places=2)
@@ -98,6 +104,8 @@ class SellerProductSelector(BaseModel):
             on_sale=self.on_sale,
             stock_state=self.stock_state,
             low_stock_threshold=self.low_stock_threshold,
+            min_stock=self.min_stock,
+            max_stock=self.max_stock,
             min_base_price=self.min_base_price,
             max_base_price=self.max_base_price,
             min_effective_price=self.min_effective_price,

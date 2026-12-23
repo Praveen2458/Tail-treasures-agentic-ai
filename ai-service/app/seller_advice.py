@@ -36,12 +36,48 @@ def format_inventory_response(
     scanned_count: int,
     truncated: bool,
     scan_cap: int,
+    read_filter: Optional[SellerProductFilter] = None,
     max_display: int = 100,
 ) -> str:
     if focus == SellerReadFocus.INVALID_SALE_DATA:
         products = [product for product in products if product.sale_state in _INVALID_DATA_STATES]
+    elif focus == SellerReadFocus.LOWEST_STOCK:
+        with_stock = [product for product in products if product.stock is not None]
+        if with_stock:
+            target = min(product.stock for product in with_stock if product.stock is not None)
+            products = [product for product in with_stock if product.stock == target]
+        else:
+            products = []
+    elif focus == SellerReadFocus.HIGHEST_STOCK:
+        with_stock = [product for product in products if product.stock is not None]
+        if with_stock:
+            target = max(product.stock for product in with_stock if product.stock is not None)
+            products = [product for product in with_stock if product.stock == target]
+        else:
+            products = []
+    elif focus == SellerReadFocus.LOWEST_PRICE:
+        with_price = [product for product in products if product.effective_price is not None]
+        if with_price:
+            target = min(product.effective_price for product in with_price if product.effective_price is not None)
+            products = [product for product in with_price if product.effective_price == target]
+        else:
+            products = []
+    elif focus == SellerReadFocus.HIGHEST_PRICE:
+        with_price = [product for product in products if product.effective_price is not None]
+        if with_price:
+            target = max(product.effective_price for product in with_price if product.effective_price is not None)
+            products = [product for product in with_price if product.effective_price == target]
+        else:
+            products = []
 
     if not products:
+        if read_filter is not None and (read_filter.min_stock is not None or read_filter.max_stock is not None):
+            parts = []
+            if read_filter.min_stock is not None:
+                parts.append(f">= {read_filter.min_stock}")
+            if read_filter.max_stock is not None:
+                parts.append(f"<= {read_filter.max_stock}")
+            return f"I found no products in your seller catalog with stock {' and '.join(parts)}."
         focus_text = {
             SellerReadFocus.OUT_OF_STOCK: "out-of-stock products",
             SellerReadFocus.LOW_STOCK: "low-stock products",
@@ -53,10 +89,23 @@ def format_inventory_response(
     headings = {
         SellerReadFocus.OUT_OF_STOCK: "Out-of-stock products",
         SellerReadFocus.LOW_STOCK: "Low-stock products",
+        SellerReadFocus.LOWEST_STOCK: "Lowest-stock product(s)",
+        SellerReadFocus.HIGHEST_STOCK: "Highest-stock product(s)",
+        SellerReadFocus.LOWEST_PRICE: "Lowest-priced product(s)",
+        SellerReadFocus.HIGHEST_PRICE: "Highest-priced product(s)",
         SellerReadFocus.ON_SALE: "Products currently marked on sale",
         SellerReadFocus.INVALID_SALE_DATA: "Products with inconsistent sale data",
     }
-    lines = [f"{headings.get(focus, 'Matching seller products')} ({len(products)} found):"]
+    heading = headings.get(focus, "Matching seller products")
+    if focus == SellerReadFocus.ALL and read_filter is not None:
+        bounds = []
+        if read_filter.min_stock is not None:
+            bounds.append(f">= {read_filter.min_stock}")
+        if read_filter.max_stock is not None:
+            bounds.append(f"<= {read_filter.max_stock}")
+        if bounds:
+            heading = f"Products with stock {' and '.join(bounds)}"
+    lines = [f"{heading} ({len(products)} found):"]
     for product in list(products)[:max_display]:
         stock = "unknown" if product.stock is None else str(product.stock)
         price_text = f"base {format_money(product.price)}"

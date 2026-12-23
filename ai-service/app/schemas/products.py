@@ -94,6 +94,8 @@ class SellerProductFilter(BaseModel):
     on_sale: Optional[bool] = None
     stock_state: Literal["any", "in_stock", "out_of_stock", "low_stock"] = "any"
     low_stock_threshold: int = Field(default=3, ge=1, le=100)
+    min_stock: Optional[int] = Field(default=None, ge=0, le=1_000_000)
+    max_stock: Optional[int] = Field(default=None, ge=0, le=1_000_000)
     min_base_price: Optional[OptionalPriceFilter] = None
     max_base_price: Optional[OptionalPriceFilter] = None
     min_effective_price: Optional[OptionalPriceFilter] = None
@@ -113,6 +115,12 @@ class SellerProductFilter(BaseModel):
             and self.min_effective_price > self.max_effective_price
         ):
             raise ValueError("min_effective_price cannot exceed max_effective_price")
+        if (
+            self.min_stock is not None
+            and self.max_stock is not None
+            and self.min_stock > self.max_stock
+        ):
+            raise ValueError("min_stock cannot exceed max_stock")
         return self
 
 

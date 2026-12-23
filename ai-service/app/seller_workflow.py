@@ -140,6 +140,7 @@ class SellerCopilotWorkflow:
                 scanned_count=scan.scanned_count,
                 truncated=scan.truncated,
                 scan_cap=scan.scan_cap,
+                read_filter=interpretation.read_filter,
             )
             return {"outcome": "assistant", "assistant_text": text}
 

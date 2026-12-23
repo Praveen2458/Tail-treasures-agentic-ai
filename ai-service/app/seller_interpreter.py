@@ -38,7 +38,7 @@ _PET_TYPES = (
     (r"\brabbits?\b", "rabbit"),
 )
 _STOPWORDS = re.compile(
-    r"\b(my|mine|the|a|an|all|any|products?|items?|catalog|inventory|of|for|priced|price|prices|pricing|advice|compare|comparison|please|me|to|in|on|do|i|have|how|many|what|which|are)\b"
+    r"\b(my|mine|the|a|an|all|any|products?|items?|catalog|inventory|of|for|priced|price|prices|pricing|advice|compare|comparison|please|me|to|in|on|do|i|have|how|many|what|which|are|check|review|audit|inspect|see|show|list)\b"
 )
 _PRODUCT_KEYWORDS = re.compile(
     r"\b(product|products|item|items|inventory|catalog|stock|restock|refill|replenish|qty|quantity|units?|price|prices|pricing|discount|margin|sale|listing|listings|sku|approve|approved|reject|rejected|confirm|confirmed|preview|update|change|edit)\b",
@@ -67,7 +67,7 @@ _EXISTENCE_QUESTION_RE = re.compile(
     re.IGNORECASE,
 )
 _EXPLICIT_ALL_RE = re.compile(r"\b(?:all|every|entire|whole)\b", re.IGNORECASE)
-_PRODUCT_BULLET_RE = re.compile(r"^\s*-\s+([^:\n]+?):\s+stock\s+", re.MULTILINE | re.IGNORECASE)
+_PRODUCT_BULLET_RE = re.compile(r"(?:^|\s)-\s+([^:\n]+?):\s+stock\s+(?:\d+|unknown)", re.IGNORECASE)
 _OUT_OF_STOCK_HEADING_RE = re.compile(r"out-of-stock products\s*\(\d+\s*found\):\s*\n?\s*-\s+([^:\n]+)", re.IGNORECASE)
 _CREATE_DETAIL_START = re.compile(
     r"^\s*(?:(?:name|description|category|pet[\s_]*type)\s*(?:is\s+)?[:=]|(?:price|stock)\s*(?:is\s+)?[:=]?\s*\d)",
@@ -148,7 +148,7 @@ def interpret_seller_request_rules(message: str) -> SellerInterpretation:
         return write_result
 
     if re.search(
-        r"\b(price advice|pricing advice|pricing sanity|compare (my )?prices?|price comparison|compared to competitors|overpric(?:ed|ing)|underpric(?:ed|ing)|too expensive|too cheap|priced too high|priced too low|prices?\s+(?:are\s+)?(?:too high|too low|competitive|fair))\b",
+        r"\b(price advice|pricing advice|pricing sanity|compare (my )?prices?|price comparison|compared to competitors|check (my )?prices?|review (my )?prices?|audit (my )?prices?|overpric(?:ed|ing)|underpric(?:ed|ing)|too expensive|too cheap|priced too high|priced too low|prices?\s+(?:are\s+)?(?:too high|too low|competitive|fair))\b",
         cmd_lowered,
     ):
         selector = parse_product_selector(_strip_command_prefix(cmd_lowered))
@@ -156,6 +156,14 @@ def interpret_seller_request_rules(message: str) -> SellerInterpretation:
             kind=SellerIntentType.PRICE_ADVICE,
             read_filter=selector.to_product_filter(),
         )
+
+    stock_bound = _parse_stock_bound_query(cmd_lowered)
+    if stock_bound is not None:
+        return stock_bound
+
+    extremum = _parse_extremum_query(cmd_lowered)
+    if extremum is not None:
+        return extremum
 
     if re.search(r"\b(invalid|inconsistent|broken)\b.*\bsale\b|\bsale\b.*\b(data|state|price)\b", cmd_lowered):
         return SellerInterpretation(
@@ -216,7 +224,7 @@ def interpret_seller_request_rules(message: str) -> SellerInterpretation:
             read_filter=selector.to_product_filter(),
         )
 
-    if re.match(r"^(?:do i (?:even )?have|how many\b|what products do i have|check(?: stock of| price of)?|find)\b", cmd_lowered):
+    if re.match(r"^(?:do i (?:even )?have|how many\b|what products do i have|check(?: (?:the )?(?:stock|price) of)?|find)\b", cmd_lowered):
         target = re.sub(
             r"^(?:do i (?:even )?have|check(?:\s+(?:the\s+)?(?:stock|price)\s+of)?|find)\s+",
             "",
@@ -226,7 +234,7 @@ def interpret_seller_request_rules(message: str) -> SellerInterpretation:
             return _clarification(
                 "Which product would you like me to check in your catalog? Tell me the product name or ask 'list all my products'."
             )
-        selector = parse_product_selector(cmd_lowered)
+        selector = parse_product_selector(target if cmd_lowered.startswith(("check ", "find ", "do i ")) else cmd_lowered)
         return SellerInterpretation(
             kind=SellerIntentType.READ_INVENTORY,
             read_filter=selector.to_product_filter(),
@@ -248,6 +256,97 @@ def interpret_seller_request_rules(message: str) -> SellerInterpretation:
     return SellerInterpretation(kind=SellerIntentType.GENERAL_CHAT)
 
 
+def _parse_stock_bound_query(cmd_lowered: str) -> Optional[SellerInterpretation]:
+    if not re.search(r"\b(stock|units?|qty|quantity|inventory)\b", cmd_lowered):
+        return None
+    # Do not hijack write commands (e.g. "raise base price of products with stock under 10 by 5%").
+    if re.search(
+        r"\b(set|update|change|raise|increase|increment|decrease|decrement|reduce|lower|drop|cut|discount|restock|refill|replenish|add|subtract|remove)\b",
+        cmd_lowered,
+    ):
+        return None
+
+    min_stock: Optional[int] = None
+    max_stock: Optional[int] = None
+
+    between = re.search(r"\bbetween\s+(\d+)\s+(?:and|to|-)\s+(\d+)\b", cmd_lowered)
+    if between:
+        lo, hi = int(between.group(1)), int(between.group(2))
+        if lo <= hi:
+            min_stock, max_stock = lo, hi
+
+    if max_stock is None:
+        lte = re.search(
+            r"\b(?:at\s+most|no\s+more\s+than|up\s+to|<=)\s*(\d+)\b|\b(\d+)\s+or\s+(?:less|fewer)\b",
+            cmd_lowered,
+        )
+        if lte:
+            max_stock = int(lte.group(1) or lte.group(2))
+        else:
+            lt = re.search(
+                r"\b(?:less\s+than|fewer\s+than|below|under|lower\s+than)\s+(\d+)\b|stock\s*<\s*(\d+)\b",
+                cmd_lowered,
+            )
+            if lt:
+                bound = int(lt.group(1) or lt.group(2))
+                max_stock = max(0, bound - 1) if bound > 0 else 0
+
+    if min_stock is None:
+        gte = re.search(
+            r"\b(?:at\s+least|no\s+less\s+than|>=)\s*(\d+)\b|\b(\d+)\s+or\s+more\b",
+            cmd_lowered,
+        )
+        if gte:
+            min_stock = int(gte.group(1) or gte.group(2))
+        else:
+            gt = re.search(
+                r"\b(?:more\s+than|greater\s+than|above|over|higher\s+than)\s+(\d+)\b|stock\s*>\s*(\d+)\b",
+                cmd_lowered,
+            )
+            if gt:
+                min_stock = int(gt.group(1) or gt.group(2)) + 1
+
+    if min_stock is None and max_stock is None:
+        return None
+    if min_stock is not None and max_stock is not None and min_stock > max_stock:
+        return _clarification("That stock range is inverted (minimum exceeds maximum). Please restate it.")
+
+    selector = SellerProductSelector(min_stock=min_stock, max_stock=max_stock)
+    return SellerInterpretation(
+        kind=SellerIntentType.READ_INVENTORY,
+        read_focus=SellerReadFocus.ALL,
+        read_filter=selector.to_product_filter(),
+    )
+
+
+def _parse_extremum_query(cmd_lowered: str) -> Optional[SellerInterpretation]:
+    if re.search(r"\b(?:lowest|least|minimum|min|smallest)\s+(?:in\s+)?stock\b|\bstock\s+is\s+(?:the\s+)?lowest\b", cmd_lowered):
+        return SellerInterpretation(
+            kind=SellerIntentType.READ_INVENTORY,
+            read_focus=SellerReadFocus.LOWEST_STOCK,
+            read_filter=SellerProductSelector().to_product_filter(),
+        )
+    if re.search(r"\b(?:highest|most|maximum|max|largest|biggest)\s+(?:in\s+)?stock\b|\bstock\s+is\s+(?:the\s+)?highest\b", cmd_lowered):
+        return SellerInterpretation(
+            kind=SellerIntentType.READ_INVENTORY,
+            read_focus=SellerReadFocus.HIGHEST_STOCK,
+            read_filter=SellerProductSelector().to_product_filter(),
+        )
+    if re.search(r"\b(?:cheapest|least\s+expensive|lowest\s+(?:base\s+|effective\s+)?price)\b", cmd_lowered):
+        return SellerInterpretation(
+            kind=SellerIntentType.READ_INVENTORY,
+            read_focus=SellerReadFocus.LOWEST_PRICE,
+            read_filter=SellerProductSelector().to_product_filter(),
+        )
+    if re.search(r"\b(?:most\s+expensive|priciest|highest\s+(?:base\s+|effective\s+)?price)\b", cmd_lowered):
+        return SellerInterpretation(
+            kind=SellerIntentType.READ_INVENTORY,
+            read_focus=SellerReadFocus.HIGHEST_PRICE,
+            read_filter=SellerProductSelector().to_product_filter(),
+        )
+    return None
+
+
 def _selector_has_selection(selector: SellerProductSelector) -> bool:
     return bool(
         selector.product_ids
@@ -256,6 +355,8 @@ def _selector_has_selection(selector: SellerProductSelector) -> bool:
         or selector.pet_type is not None
         or selector.on_sale is not None
         or selector.stock_state != "any"
+        or selector.min_stock is not None
+        or selector.max_stock is not None
         or selector.min_base_price is not None
         or selector.max_base_price is not None
         or selector.min_effective_price is not None
@@ -475,6 +576,17 @@ def _interpret_write_command(text: str) -> Optional[SellerInterpretation]:
             target=raw_target,
         )
 
+    # Clear incomplete stock edit commands (missing amount) instead of vague LLM fallback.
+    incomplete_adj = re.match(
+        r"^(?P<verb>increase|increment|bump|decrease|decrement|reduce|raise|add|subtract)\s+(?:the\s+|its\s+|their\s+)?stock(?:\s+(?:of|for)\s+(?P<target>.+?))?\s*[.!?]?$",
+        lowered,
+    )
+    if incomplete_adj:
+        target = (incomplete_adj.group("target") or "").strip()
+        if target and target not in _PRONOUN_TARGETS:
+            return _clarification(f'By how much should I {incomplete_adj.group("verb")} the stock of "{target}"?')
+        return _clarification(f'Which product\'s stock should I {incomplete_adj.group("verb")}, and by how much?')
+
     write_verb = re.search(
         r"\b(set|raise|increase|increment|decrease|reduce|lower|change|update|adjust|restock|refill|replenish|fill)\b",
         lowered,
@@ -627,7 +739,7 @@ def _extract_pet_type_field(text: str) -> Optional[str]:
 
 def _extract_money_field(text: str) -> Optional[Decimal]:
     match = re.search(
-        rf"\b(?:price\s*(?:is\s*)?[:=]?|priced\s+at)\s*{_MONEY_PREFIX}{_PRICE_NUMBER}\b",
+        rf"\b(?:price\s*(?:is\s*|of\s*)?[:=]?|priced\s+at)\s*{_MONEY_PREFIX}{_PRICE_NUMBER}\b",
         text,
     )
     if not match:
@@ -747,6 +859,11 @@ class SellerRequestInterpreter:
         effective_message = self._merge_create_followup(effective_message, conversation)
         effective_message = self._merge_stock_followup(effective_message, conversation)
         effective_message = self._merge_product_pronoun_followup(effective_message, conversation)
+        pending_result = self._merge_pending_write_followup(effective_message, conversation)
+        if pending_result is not None:
+            if isinstance(pending_result, SellerInterpretation):
+                return pending_result
+            effective_message = pending_result
         rule_result = interpret_seller_request_rules(effective_message)
         should_try_model = (
             rule_result.kind == SellerIntentType.GENERAL_CHAT
@@ -828,7 +945,7 @@ class SellerRequestInterpreter:
             else:
                 # Check explicit product lookups/restocks in prior user turn.
                 m = re.search(
-                    r"\b(?:stock|price)\s+of\s+([^?.!]+?)(?:\s+to\s+\d+|\s+with\s+\d+|$|[?.!])",
+                    r"\b(?:stock|price)\s+of\s+([^?.!]+?)(?:\s+to\s+\d+|\s+with\s+\d+|\s+by\s+\d+|$|[?.!])",
                     content,
                     re.IGNORECASE,
                 )
@@ -863,6 +980,134 @@ class SellerRequestInterpreter:
         return f'stock of "{product_name}"'
 
     @classmethod
+    def _merge_pending_write_followup(
+        cls,
+        message: str,
+        conversation: Iterable[LLMMessage | Mapping[str, str]],
+    ) -> Optional[str | SellerInterpretation]:
+        """Resolve multi-turn clarifications for pending stock edits.
+
+        Handles:
+        - Assistant asked 'Which product...' (with or without an amount), user replied with a product name.
+        - Assistant asked 'By how much...' / 'What stock...', user replied with a number.
+        Stops at any completed/rejected operation message so old edits never revive.
+        """
+        msgs = cls._conversation_messages(conversation)
+        if not msgs:
+            return None
+
+        last_role, last_content = msgs[-1]
+        if last_role != "assistant":
+            return None
+        last_low = last_content.lower()
+
+        # Find the active window since the last committed/rejected operation.
+        window: list[tuple[str, str]] = []
+        for role, content in reversed(msgs):
+            if role == "assistant" and re.search(
+                r"\bcatalog operation op_|\bapplied all\b|\bwas rejected\b",
+                content,
+                re.IGNORECASE,
+            ):
+                break
+            window.append((role, content))
+        window.reverse()
+
+        cleaned = message.strip().strip(" .!?")
+        if not cleaned or _GREETING_OR_HELP_RE.search(cleaned.lower()):
+            return None
+
+        def _extract_pending_verb_and_amount() -> tuple[Optional[str], Optional[str], Optional[str]]:
+            verb = None
+            prep = None
+            amount = None
+            for role, content in reversed(window):
+                low = content.lower()
+                if role == "user":
+                    m_adj = re.search(
+                        rf"\b(increment|increase|bump|add|decrease|decrement|reduce|subtract)\b.*\bstock\b.*?\b(?:by\s+)?(\d+){_STOCK_UNIT_SUFFIX}\b",
+                        low,
+                    )
+                    if m_adj:
+                        return m_adj.group(1), "by", m_adj.group(2)
+                    m_set = re.search(
+                        rf"\b(set|update|change|restock|refill|replenish|stock|fill)\b.*?\b(?:to|with|at)\s+(\d+){_STOCK_UNIT_SUFFIX}\b",
+                        low,
+                    )
+                    if m_set:
+                        return "set", "to", m_set.group(2)
+                    m_verb = re.search(
+                        r"\b(increment|increase|bump|add|decrease|decrement|reduce|subtract|set|restock|refill|replenish)\b",
+                        low,
+                    )
+                    if m_verb and verb is None:
+                        verb = m_verb.group(1)
+                        prep = "to" if verb in {"set", "restock", "refill", "replenish"} else "by"
+                else:
+                    m_a_adj = re.search(r"\b(increment(?:ed)?|increase(?:d)?|decrease(?:d)?|reduce(?:d)?)\b.*\bby\s+(\d+)\b", low)
+                    if m_a_adj and amount is None:
+                        v = m_a_adj.group(1)
+                        verb = verb or ("decrease" if v.startswith(("decrease", "reduce")) else "increase")
+                        prep = "by"
+                        amount = m_a_adj.group(2)
+                    m_a_set = re.search(r"\b(set|restock(?:ed)?|update(?:d)?)\b.*\bto\s+(\d+)\b", low)
+                    if m_a_set and amount is None:
+                        verb = verb or "set"
+                        prep = "to"
+                        amount = m_a_set.group(2)
+            return verb, prep, amount
+
+        # Case A: User replies with a number ("20", "20 units", "by 20", "to 20").
+        num_match = re.fullmatch(
+            rf"(?:by|to|with)?\s*(\d+){_STOCK_UNIT_SUFFIX}",
+            cleaned,
+            re.IGNORECASE,
+        )
+        if num_match:
+            asks_amount = bool(
+                re.search(
+                    r"\b(by how much|how much|how many|what (?:quantity|amount|stock|number)|new stock|exact (?:amount|quantity|value)|tell me the (?:amount|quantity|number))\b",
+                    last_low,
+                )
+            )
+            verb, prep, _ = _extract_pending_verb_and_amount()
+            if asks_amount or (verb is not None and re.search(r"\bstock\b", last_low)):
+                num = num_match.group(1)
+                product_name = cls._last_referenced_product_name(
+                    [{"role": r, "content": c} for r, c in window]
+                )
+                use_verb = verb or "set"
+                use_prep = "to" if use_verb in {"set", "restock", "refill", "replenish"} else (prep or "by")
+                if use_verb in {"restock", "refill", "replenish"}:
+                    use_verb = "set"
+                if product_name:
+                    return f'{use_verb} stock of "{product_name}" {use_prep} {num}'
+                action_word = "increment" if use_verb in {"increment", "increase", "add", "bump"} else ("decrease" if use_verb in {"decrease", "decrement", "reduce", "subtract"} else "set")
+                return _clarification(
+                    f"Which product's stock should I {action_word} {use_prep} {num} units?"
+                )
+            return None
+
+        # Case B: Assistant asked "Which product..." and user replied with a product name.
+        asks_product = bool(
+            re.search(r"\bwhich\s+product(?:'?s)?\b|\bname\s+the\s+product\b|\bspecify\s+(?:the\s+)?product\b", last_low)
+        )
+        if asks_product and not re.search(r"\b(set|update|change|list|show|delete|hide|create|add|what|which|how|does|do i|stock of|price of)\b", cleaned.lower()):
+            verb, prep, amount = _extract_pending_verb_and_amount()
+            if verb is not None:
+                use_verb = "set" if verb in {"restock", "refill", "replenish", "stock", "fill"} else verb
+                use_prep = "to" if use_verb == "set" else (prep or "by")
+                if amount is not None:
+                    return f'{use_verb} stock of "{cleaned}" {use_prep} {amount}'
+                return _clarification(
+                    f'By how much should I {use_verb} the stock of "{cleaned}"?'
+                    if use_prep == "by"
+                    else f'What stock quantity should I set for "{cleaned}"?'
+                )
+
+        return None
+
+    @classmethod
     def _merge_stock_followup(
         cls,
         message: str,
@@ -870,12 +1115,12 @@ class SellerRequestInterpreter:
     ) -> str:
         cleaned = _strip_conversational_prefix(message.strip())
         set_match = re.fullmatch(
-            rf"(?:(?:make|set|update|change)\s+(?:it|them|their\s+stock|the\s+stock)|(?:restock|refill|replenish|stock|fill)\s+(?:it|them)|(?:increment|increase|restock|set)\s+stock)\s+(?:to\s+|with\s+|at\s+)?(\d+){_STOCK_UNIT_SUFFIX}\s*[.!?]?\s*",
+            rf"(?:(?:make|set|update|change)\s+(?:it|them|its\s+stock|their\s+stock|the\s+stock)|(?:restock|refill|replenish|stock|fill)\s+(?:it|them)|(?:increment|increase|restock|set)\s+(?:its\s+|their\s+|the\s+)?stock)\s+(?:to\s+|with\s+|at\s+)?(\d+){_STOCK_UNIT_SUFFIX}\s*[.!?]?\s*",
             cleaned,
             re.IGNORECASE,
         )
         adj_match = re.fullmatch(
-            rf"(increase|increment|bump|decrease|decrement|reduce|raise|add|subtract)\s+(?:(?:the\s+)?stock|it|them)(?:\s+by)?\s+(\d+){_STOCK_UNIT_SUFFIX}\s*[.!?]?\s*",
+            rf"(increase|increment|bump|decrease|decrement|reduce|raise|add|subtract)\s+(?:(?:its|their|the)\s+stock|stock|it|them)(?:\s+by)?\s+(\d+){_STOCK_UNIT_SUFFIX}\s*[.!?]?\s*",
             cleaned,
             re.IGNORECASE,
         )
@@ -891,7 +1136,14 @@ class SellerRequestInterpreter:
         target_label = None
         for role, content in reversed(cls._conversation_messages(conversation)):
             low = content.lower()
-            if role == "user":
+            if role == "assistant":
+                if re.search(r"\bcatalog operation op_|\bapplied all\b|\bwas rejected\b", low):
+                    break
+                bullets = _PRODUCT_BULLET_RE.findall(content)
+                if len(bullets) == 1:
+                    target_label = f'"{bullets[0].strip()}"'
+                    break
+            else:
                 if re.search(r"\bout[- ]of[- ]stoc?k\b", low):
                     target_label = "out of stock products"
                     break
@@ -908,11 +1160,6 @@ class SellerRequestInterpreter:
                 )
                 if m and m.group(1).strip().lower() not in _PRONOUN_TARGETS:
                     target_label = f'"{m.group(1).strip()}"'
-                    break
-            else:
-                bullets = _PRODUCT_BULLET_RE.findall(content)
-                if len(bullets) == 1:
-                    target_label = f'"{bullets[0].strip()}"'
                     break
 
         if target_label:
