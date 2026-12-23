@@ -49,7 +49,7 @@ const ProductManagement = () => {
     if (isSeller && !isStaff && user?._id) {
       dispatch(getProductsBySeller(user._id));
     } else {
-      dispatch(getProducts({}));
+      dispatch(getProducts({ limit: 100 }));
     }
   }, [dispatch, isSeller, isStaff, user]);
 

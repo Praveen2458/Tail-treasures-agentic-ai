@@ -31,8 +31,8 @@ export const getCategories = async () => {
 };
 
 // Get products by seller
-export const getProductsBySeller = async (sellerId) => {
-  const response = await axios.get(`/api/products/seller/${sellerId}`);
+export const getProductsBySeller = async (sellerId, params = { limit: 100 }) => {
+  const response = await axios.get(`/api/products/seller/${sellerId}`, { params });
   return response.data;
 };
 
