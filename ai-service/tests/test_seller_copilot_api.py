@@ -850,3 +850,84 @@ def test_stock_bound_and_extremum_queries_return_exact_products(copilot_dependen
     assert "Low Item" in lt20_text and "Mid Item" in lt20_text and "High Item" not in lt20_text
     assert "Low Item" in low_text and "High Item" not in low_text
     assert "High Item" in high_text and "Low Item" not in high_text
+
+
+def test_enable_and_disable_sale_preview_and_execute_end_to_end(copilot_dependencies) -> None:
+    install, _, backend, _ = copilot_dependencies
+    install()
+
+    with TestClient(app) as client:
+        # Step 1: put non-sale product on sale WITHOUT price -> asks for sale price
+        ask = post_chat(client, f"put product {CAT_TOY_ID} on sale")
+        ask_events = parse_events(ask)
+        tid = ask_events[0]["thread_id"]
+        assert any(e["type"] == "clarification_required" for e in ask_events)
+        assert not any(e["type"] == "approval_required" for e in ask_events)
+
+        # Step 2: invalid sale price >= base price (450) -> blocked!
+        bad = post_chat(client, "500", thread_id=tid)
+        assert not any(e["type"] == "approval_required" for e in parse_events(bad))
+
+        # Step 3: valid sale price in 1 turn -> real approval preview -> approve
+        on_res = post_chat(client, f"put product {CAT_TOY_ID} on sale at 299")
+        on_events = parse_events(on_res)
+        on_app = next(e for e in on_events if e["type"] == "approval_required")
+        assert on_app["preview"]["changes"][0]["field"] == "enable_sale"
+        assert "299.00" in on_app["preview"]["changes"][0]["new_value"]
+
+        approved_on = client.post(
+            f"/v1/operations/{on_app['operation_id']}/approve",
+            headers=operation_headers(),
+        )
+        assert approved_on.status_code == 200
+        assert approved_on.json()["operation"]["status"] == "committed"
+        assert backend.products[CAT_TOY_ID]["onSale"] is True
+        assert backend.products[CAT_TOY_ID]["salePrice"] == 299.0
+
+        # Step 4: remove from sale -> restores original price (salePrice=None, onSale=False)
+        off_res = post_chat(client, f"remove product {CAT_TOY_ID} from sale")
+        off_events = parse_events(off_res)
+        off_app = next(e for e in off_events if e["type"] == "approval_required")
+        assert off_app["preview"]["changes"][0]["field"] == "disable_sale"
+        assert "original price ₹450" in off_app["preview"]["changes"][0]["new_value"]
+
+        approved_off = client.post(
+            f"/v1/operations/{off_app['operation_id']}/approve",
+            headers=operation_headers(),
+        )
+        assert approved_off.status_code == 200
+        assert approved_off.json()["operation"]["status"] == "committed"
+        assert backend.products[CAT_TOY_ID]["onSale"] is False
+        assert backend.products[CAT_TOY_ID]["salePrice"] is None
+        assert backend.products[CAT_TOY_ID]["price"] == 450
+
+        # Step 5: removing again when not on sale -> clarification (no preview)
+        again = post_chat(client, f"remove product {CAT_TOY_ID} from sale")
+        assert any(e["type"] == "clarification_required" for e in parse_events(again))
+
+
+def test_multiturn_create_product_preview_over_api(copilot_dependencies) -> None:
+    install, _, backend, _ = copilot_dependencies
+    install()
+
+    with TestClient(app) as client:
+        r1 = parse_events(post_chat(client, "create a product"))
+        tid = r1[0]["thread_id"]
+        assert any(e["type"] == "clarification_required" for e in r1)
+
+        r2 = parse_events(post_chat(client, "name=Catnip Bell Ball", thread_id=tid))
+        assert "Catnip Bell Ball" in "".join(e.get("content", "") for e in r2 if e["type"] == "token")
+
+        r3 = parse_events(post_chat(client, "Soft plush catnip ball with bell for indoor cats", thread_id=tid))
+        r4 = parse_events(post_chat(client, "toys", thread_id=tid))
+        r5 = parse_events(post_chat(client, "cat", thread_id=tid))
+        r6 = parse_events(post_chat(client, "299", thread_id=tid))
+        r7 = parse_events(post_chat(client, "20", thread_id=tid))
+
+    approvals = [e for e in r7 if e["type"] == "approval_required"]
+    assert len(approvals) == 1
+    assert approvals[0]["preview"]["changes"][0]["field"] == "create_product"
+    assert approvals[0]["preview"]["changes"][0]["new_value"]["name"] == "Catnip Bell Ball"
+    assert approvals[0]["preview"]["changes"][0]["new_value"]["price"] == "299"
+    assert approvals[0]["preview"]["changes"][0]["new_value"]["stock"] == 20
+    assert backend.creates == []

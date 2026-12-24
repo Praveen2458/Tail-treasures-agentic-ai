@@ -354,6 +354,62 @@
   color: var(--gray-800, #1f2937);
 }
 
+.tt-ai-option-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.55rem;
+}
+
+.tt-ai-option-btn {
+  border: 1px solid #cbd5e1;
+  border-radius: var(--radius-full, 9999px);
+  padding: 0.34rem 0.72rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 120ms ease, background-color 150ms ease, border-color 150ms ease;
+}
+
+.tt-ai-option-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.tt-ai-option-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.tt-ai-option-primary {
+  background: var(--primary-600, #2563eb);
+  border-color: var(--primary-600, #2563eb);
+  color: #ffffff;
+}
+
+.tt-ai-option-primary:hover:not(:disabled) {
+  background: var(--primary-700, #1d4ed8);
+}
+
+.tt-ai-option-secondary {
+  background: #ffffff;
+  border-color: var(--primary-300, #93c5fd);
+  color: var(--primary-700, #1d4ed8);
+}
+
+.tt-ai-option-secondary:hover:not(:disabled) {
+  background: var(--primary-50, #eff6ff);
+}
+
+.tt-ai-option-danger {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #b91c1c;
+}
+
+.tt-ai-option-danger:hover:not(:disabled) {
+  background: #fee2e2;
+}
+
 .tt-ai-op-result {
   margin-top: 0.5rem;
   padding: 0.45rem 0.55rem;

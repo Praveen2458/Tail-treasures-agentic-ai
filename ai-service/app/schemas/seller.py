@@ -10,6 +10,8 @@ from app.schemas.products import SellerProductFilter
 
 class SellerIntentType(str, Enum):
     READ_INVENTORY = "read_inventory"
+    READ_ORDERS = "read_orders"
+    UPDATE_ORDER_STATUS = "update_order_status"
     UPDATE_PRODUCTS = "update_products"
     CREATE_PRODUCT = "create_product"
     PRICE_ADVICE = "price_advice"
@@ -39,6 +41,8 @@ SellerUpdateActionType = Literal[
     "set_sale_price",
     "adjust_sale_price_amount",
     "adjust_sale_price_percent",
+    "enable_sale",
+    "disable_sale",
 ]
 
 
@@ -130,6 +134,12 @@ class SellerWriteSpec(BaseModel):
         if self.action_type == "set_stock":
             if self.value < 0:
                 raise ValueError("stock cannot be negative")
+        elif self.action_type == "disable_sale":
+            if self.value != 0:
+                raise ValueError("disable_sale value must be 0")
+        elif self.action_type == "enable_sale":
+            if self.value <= 0:
+                raise ValueError("sale price must be positive")
         elif self.action_type.startswith("set_") and self.value <= 0:
             raise ValueError("exact price values must be positive")
         if self.action_type.startswith("adjust_") and self.value == 0:
@@ -176,6 +186,9 @@ class SellerInterpretation(BaseModel):
     create: Optional[SellerCreateProductDraft] = None
     clarification_question: Optional[str] = Field(default=None, max_length=1000)
     refusal_reason: Optional[str] = Field(default=None, max_length=1000)
+    order_ref: Optional[str] = Field(default=None, max_length=64)
+    order_status_filter: Optional[Literal["pending", "processing", "shipped", "delivered", "cancelled"]] = None
+    target_order_status: Optional[Literal["pending", "processing", "shipped", "delivered", "cancelled"]] = None
     source: Literal["rules", "llm", "fallback"] = "rules"
     allow_model_fallback: bool = False
 

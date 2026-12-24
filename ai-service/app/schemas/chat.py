@@ -1,4 +1,4 @@
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -45,5 +45,6 @@ class ChatStreamEvent(BaseModel):
     operation_id: Optional[str] = None
     status: Optional[str] = None
     question: Optional[str] = None
+    options: Optional[List[Dict[str, str]]] = None
     preview: Optional[Dict[str, Any]] = None
     operation: Optional[Dict[str, Any]] = None

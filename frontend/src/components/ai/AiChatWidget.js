@@ -3,6 +3,7 @@ import { useDispatch } from "react-redux";
 import useAuth from "../../hooks/useAuth";
 import { getCart } from "../../redux/slices/cartSlice";
 import { getSellerDashboard } from "../../redux/slices/dashboardSlice";
+import { getSellerOrders } from "../../redux/slices/orderSlice";
 import { getProductsBySeller } from "../../redux/slices/productSlice";
 import "./AiChatWidget.css";
 
@@ -26,6 +27,8 @@ function displayValue(value) {
 function getQuickPrompts(role) {
   if (role === "seller") {
     return [
+      "Show my orders",
+      "I want to update the order status",
       "Which of my products are out of stock?",
       "Check my prices",
     ];
@@ -292,8 +295,19 @@ const AiChatWidget = () => {
       return;
     }
     if (event.type === "clarification_required") {
+      if (Array.isArray(event.options) && event.options.length > 0) {
+        updateMessage(assistantMsgId, (m) => ({
+          ...m,
+          options: event.options,
+          optionsUsed: false,
+        }));
+      }
       setStatusKind("info");
-      setStatusText(event.question || "Please clarify your request.");
+      setStatusText(
+        Array.isArray(event.options) && event.options.length > 0
+          ? "Choose an option below."
+          : event.question || "Please clarify your request."
+      );
       return;
     }
     if (event.type === "approval_required") {
@@ -489,6 +503,7 @@ const AiChatWidget = () => {
         } else if (op.operation_type?.startsWith("seller_")) {
           const sellerId = user?._id || user?.id;
           if (sellerId) dispatch(getProductsBySeller(sellerId));
+          dispatch(getSellerOrders());
           dispatch(getSellerDashboard());
         }
       }
@@ -559,7 +574,7 @@ const AiChatWidget = () => {
             <div className="tt-ai-welcome">
               <p>
                 {user.role === "seller"
-                  ? "Ask about your inventory, prices, or draft new listings. Every change shows a preview first."
+                  ? "Manage your inventory, prices, sales, new listings, and received orders. Every change shows a preview first."
                   : user.role === "customer"
                   ? "Search pet products, check allergies & budget, propose cart additions, or check order status."
                   : "Ask a question to check assistant availability for your account role."}
@@ -594,7 +609,25 @@ const AiChatWidget = () => {
             }
             return (
               <div key={msg.id} className={`tt-ai-msg tt-ai-msg-${msg.kind}`}>
-                {msg.text}
+                <div>{msg.text}</div>
+                {Array.isArray(msg.options) && msg.options.length > 0 && (
+                  <div className="tt-ai-option-group">
+                    {msg.options.map((opt, idx) => (
+                      <button
+                        key={`${opt.value}-${idx}`}
+                        type="button"
+                        className={`tt-ai-option-btn tt-ai-option-${opt.variant || "secondary"}`}
+                        disabled={isStreaming || msg.optionsUsed}
+                        onClick={() => {
+                          updateMessage(msg.id, (m) => ({ ...m, optionsUsed: true }));
+                          sendMessage(opt.value);
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             );
           })}

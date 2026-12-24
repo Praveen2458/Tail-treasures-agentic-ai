@@ -12,6 +12,8 @@ from app.policies.actions import (
     AdjustSalePricePercentAction,
     AdjustStockAction,
     CreateProductAction,
+    DisableSaleAction,
+    EnableSaleAction,
     SellerAction,
     SetBasePriceAction,
     SetSalePriceAction,
@@ -56,6 +58,8 @@ class SellerActionEvaluation(BaseModel):
     new_base_price: Optional[Decimal] = None
     current_sale_price: Optional[Decimal] = None
     new_sale_price: Optional[Decimal] = None
+    current_on_sale: Optional[bool] = None
+    new_on_sale: Optional[bool] = None
     blocking_issues: List[SellerActionIssue] = Field(default_factory=list)
     clarification_issues: List[SellerActionIssue] = Field(default_factory=list)
     warnings: List[SellerActionIssue] = Field(default_factory=list)
@@ -240,9 +244,11 @@ def _evaluate_update_action(
     current_stock = state.stock
     current_base_price = state.base_price
     current_sale_price = state.sale_price
+    current_on_sale = state.on_sale
     new_stock: Optional[int] = None
     new_base_price: Optional[Decimal] = None
     new_sale_price: Optional[Decimal] = None
+    new_on_sale: Optional[bool] = None
     blocking_issues: List[SellerActionIssue] = []
     clarification_issues: List[SellerActionIssue] = []
     warnings = _sale_data_warnings(state)
@@ -300,7 +306,37 @@ def _evaluate_update_action(
             )
         else:
             new_sale_price = round_money(action.price)
+            new_sale_price = round_money(new_sale_price)
             blocking_issues.extend(_validate_resulting_sale_price(state.base_price, new_sale_price))
+    elif isinstance(action, EnableSaleAction):
+        if state.base_price is None or state.base_price <= 0:
+            blocking_issues.append(
+                _issue(
+                    "current_base_price_unavailable",
+                    "Current base price is unavailable or invalid, so sale-price validity cannot be checked.",
+                )
+            )
+        else:
+            candidate_sale = round_money(action.sale_price)
+            sale_errors = _validate_resulting_sale_price(state.base_price, candidate_sale)
+            if sale_errors:
+                blocking_issues.extend(sale_errors)
+            else:
+                new_on_sale = True
+                new_sale_price = candidate_sale
+    elif isinstance(action, DisableSaleAction):
+        if not state.on_sale:
+            base_label = f"₹{state.base_price}" if state.base_price is not None else "unknown"
+            clarification_issues.append(
+                _issue(
+                    "product_not_on_sale",
+                    f"This product is not currently on sale (base price {base_label}).",
+                )
+            )
+        else:
+            new_on_sale = False
+            new_sale_price = None
+            new_base_price = state.base_price
     elif isinstance(action, (AdjustSalePriceAmountAction, AdjustSalePricePercentAction)):
         sale_issue = _validate_sale_edit_target(state)
         if sale_issue is not None:
@@ -328,7 +364,37 @@ def _evaluate_update_action(
                 new_sale_price = round_money(state.sale_price + action.amount)
             else:
                 new_sale_price = _adjust_money_by_percent(state.sale_price, action.percent)
+            new_sale_price = round_money(new_sale_price)
             blocking_issues.extend(_validate_resulting_sale_price(state.base_price, new_sale_price))
+    elif isinstance(action, EnableSaleAction):
+        if state.base_price is None or state.base_price <= 0:
+            blocking_issues.append(
+                _issue(
+                    "current_base_price_unavailable",
+                    "Current base price is unavailable or invalid, so sale-price validity cannot be checked.",
+                )
+            )
+        else:
+            candidate_sale = round_money(action.sale_price)
+            sale_errors = _validate_resulting_sale_price(state.base_price, candidate_sale)
+            if sale_errors:
+                blocking_issues.extend(sale_errors)
+            else:
+                new_on_sale = True
+                new_sale_price = candidate_sale
+    elif isinstance(action, DisableSaleAction):
+        if not state.on_sale:
+            base_label = f"₹{state.base_price}" if state.base_price is not None else "unknown"
+            clarification_issues.append(
+                _issue(
+                    "product_not_on_sale",
+                    f"This product is not currently on sale (base price {base_label}).",
+                )
+            )
+        else:
+            new_on_sale = False
+            new_sale_price = None
+            new_base_price = state.base_price
 
     if blocking_issues:
         status = SellerActionEvaluationStatus.BLOCKED
@@ -348,6 +414,8 @@ def _evaluate_update_action(
         new_base_price=new_base_price,
         current_sale_price=current_sale_price,
         new_sale_price=new_sale_price,
+        current_on_sale=current_on_sale,
+        new_on_sale=new_on_sale,
         blocking_issues=blocking_issues,
         clarification_issues=clarification_issues,
         warnings=warnings,
@@ -440,6 +508,10 @@ def _apply_evaluation_to_state(
         state.base_price = evaluation.new_base_price
     if evaluation.new_sale_price is not None:
         state.sale_price = evaluation.new_sale_price
+    if evaluation.new_on_sale is not None:
+        state.on_sale = evaluation.new_on_sale
+        if not evaluation.new_on_sale:
+            state.sale_price = None
 
 
 def _blocked_evaluation(

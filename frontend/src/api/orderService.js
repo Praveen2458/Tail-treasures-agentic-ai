@@ -7,8 +7,10 @@ export const createOrder = async (orderData) => {
 };
 
 // Get user orders
-export const getUserOrders = async () => {
-  const response = await axios.get("/api/orders/my-orders");
+export const getUserOrders = async (params = {}) => {
+  const response = await axios.get("/api/orders/my-orders", {
+    params: { limit: 50, ...params },
+  });
   return response.data;
 };
 
@@ -31,8 +33,10 @@ export const updateOrderStatus = async (id, status) => {
 };
 
 // Get seller orders
-export const getSellerOrders = async () => {
-  const response = await axios.get("/api/orders/seller/my-orders");
+export const getSellerOrders = async (params = {}) => {
+  const response = await axios.get("/api/orders/seller/my-orders", {
+    params: { limit: 50, ...params },
+  });
   return response.data;
 };
 

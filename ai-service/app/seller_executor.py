@@ -12,8 +12,11 @@ from app.policies.actions import (
     AdjustSalePricePercentAction,
     AdjustStockAction,
     CreateProductAction,
+    DisableSaleAction,
+    EnableSaleAction,
     SellerAction,
     SetBasePriceAction,
+    SetOrderStatusAction,
     SetSalePriceAction,
     SetStockAction,
 )
@@ -33,6 +36,7 @@ from app.schemas.storage import (
     OperationStatus,
 )
 from app.storage import SQLiteStorage
+from app.tools.seller_orders import SellerOrderAccessError, SellerOrderInputError, SellerOrderReadTools
 from app.tools.seller_products import (
     SellerProductAccessError,
     SellerProductInputError,
@@ -54,6 +58,7 @@ class SellerOperationExecutor:
         self._storage = storage
         self._backend_client = backend_client
         self._read_tools = SellerProductReadTools(backend_client)
+        self._order_read_tools = SellerOrderReadTools(backend_client)
 
     async def execute(
         self,
@@ -63,6 +68,21 @@ class SellerOperationExecutor:
         user: CurrentUser,
     ) -> OperationLedgerEntry:
         operation = entry.operation
+        if operation.operation_type == "seller_order_update":
+            await self._execute_order_status_operation(entry, token=token, user=user)
+            refreshed = await self._storage.get_operation(operation.id)
+            if refreshed is None:
+                raise RuntimeError("operation disappeared during seller order execution")
+            final_status, result = self._final_operation_result(refreshed)
+            await self._storage.transition_operation_status(
+                operation.id,
+                expected_status=OperationStatus.COMMITTING,
+                new_status=final_status,
+                result=result,
+            )
+            final_entry = await self._storage.get_operation(operation.id)
+            return final_entry or refreshed
+
         actions, parse_error = self._parse_stored_actions(operation.action)
         if parse_error is not None or actions is None or len(actions) != len(entry.items):
             return await self._fail_before_execution(
@@ -119,6 +139,78 @@ class SellerOperationExecutor:
         )
         final_entry = await self._storage.get_operation(operation.id)
         return final_entry or refreshed
+
+    async def _execute_order_status_operation(
+        self,
+        entry: OperationLedgerEntry,
+        *,
+        token: str,
+        user: CurrentUser,
+    ) -> None:
+        if user.role != "seller" or not user.is_approved:
+            for item in entry.items:
+                if item.status == OperationItemStatus.PENDING:
+                    await self._record_item(
+                        item,
+                        OperationItemStatus.FAILED,
+                        error="Seller account is no longer approved for order updates.",
+                    )
+            return
+
+        for item in entry.items:
+            if item.status != OperationItemStatus.PENDING:
+                continue
+            try:
+                action = SetOrderStatusAction.model_validate(item.action)
+            except Exception as exc:
+                await self._record_item(item, OperationItemStatus.FAILED, error=f"Invalid stored order action: {exc}")
+                continue
+            try:
+                order = await self._order_read_tools.get_seller_order_details(token, user, action.order_id)
+                if order is None:
+                    await self._record_item(
+                        item,
+                        OperationItemStatus.CONFLICTED,
+                        error="Order was not found or does not contain your products.",
+                    )
+                    continue
+                expected_status = (item.before or {}).get("status")
+                if expected_status is not None and order.status != expected_status:
+                    await self._record_item(
+                        item,
+                        OperationItemStatus.CONFLICTED,
+                        error=f"Order status changed after preview (expected {expected_status}, found {order.status}).",
+                    )
+                    continue
+                if order.status in {"delivered", "cancelled"}:
+                    await self._record_item(
+                        item,
+                        OperationItemStatus.CONFLICTED,
+                        error=f"Cannot update order that is already {order.status}.",
+                    )
+                    continue
+                await self._backend_client.update_order_status(token, action.order_id, action.status)
+                await self._record_item(
+                    item,
+                    OperationItemStatus.APPLIED,
+                    result={
+                        "order_id": action.order_id,
+                        "order_number": order.order_number,
+                        "old_status": order.status,
+                        "new_status": action.status,
+                    },
+                )
+            except (SellerOrderAccessError, SellerOrderInputError) as exc:
+                await self._record_item(item, OperationItemStatus.CONFLICTED, error=str(exc))
+            except BackendClientError as exc:
+                await self._record_item(item, OperationItemStatus.FAILED, error=exc.message)
+            except Exception:
+                logger.exception("Unexpected seller order update executor failure")
+                await self._record_item(
+                    item,
+                    OperationItemStatus.FAILED,
+                    error="Unexpected executor error while updating the order status.",
+                )
 
     def _parse_stored_actions(self, payload: Dict[str, Any]) -> Tuple[Optional[List[SellerAction]], Optional[str]]:
         try:
@@ -292,6 +384,12 @@ class SellerOperationExecutor:
             if evaluation.new_sale_price is None:
                 raise PolicyViolationError(["validated sale-price action did not produce a new sale price"])
             return {"salePrice": float(evaluation.new_sale_price)}
+        if isinstance(action, EnableSaleAction):
+            if evaluation.new_sale_price is None:
+                raise PolicyViolationError(["validated enable-sale action did not produce a sale price"])
+            return {"onSale": True, "salePrice": float(evaluation.new_sale_price)}
+        if isinstance(action, DisableSaleAction):
+            return {"onSale": False, "salePrice": None}
         raise PolicyViolationError(["unsupported stored seller action type"])
 
     async def _record_item(

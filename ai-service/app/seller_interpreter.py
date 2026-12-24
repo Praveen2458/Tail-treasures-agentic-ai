@@ -41,9 +41,11 @@ _STOPWORDS = re.compile(
     r"\b(my|mine|the|a|an|all|any|products?|items?|catalog|inventory|of|for|priced|price|prices|pricing|advice|compare|comparison|please|me|to|in|on|do|i|have|how|many|what|which|are|check|review|audit|inspect|see|show|list)\b"
 )
 _PRODUCT_KEYWORDS = re.compile(
-    r"\b(product|products|item|items|inventory|catalog|stock|restock|refill|replenish|qty|quantity|units?|price|prices|pricing|discount|margin|sale|listing|listings|sku|approve|approved|reject|rejected|confirm|confirmed|preview|update|change|edit)\b",
+    r"\b(product|products|item|items|inventory|catalog|stock|restock|refill|replenish|qty|quantity|units?|price|prices|pricing|discount|margin|sale|listing|listings|sku|order|orders|approve|approved|reject|rejected|confirm|confirmed|preview|update|change|edit)\b",
     re.IGNORECASE,
 )
+_ORDER_NUMBER_RE = re.compile(r"\bORD-[A-Z0-9-]+\b", re.IGNORECASE)
+_ORDER_STATUS_WORDS = r"(pending|processing|shipped|delivered|cancelled|canceled)"
 _GREETING_OR_HELP_RE = re.compile(
     r"^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|thanks?(?:\s+you)?|thank\s+you|bye|goodbye|help|what\s+(?:can|actions?\s+can|do)\s+you\s+(?:do|help)|how\s+can\s+you\s+help|who\s+are\s+you|capabilities)\b",
     re.IGNORECASE,
@@ -114,9 +116,10 @@ def interpret_seller_request_rules(message: str) -> SellerInterpretation:
         re.search(r"\b(delete|remove|erase|destroy|wipe)\b", lowered)
         and not re.search(r"\b(cart|account|profile|message|notification)\b", lowered)
         and not re.search(r"\bremove\s+\d+\s+(?:units?\s+(?:of\s+)?)?stock\b", lowered)
+        and not re.search(r"\b(?:remove|take|pull)\b.+\b(?:from|off)\s+sale\b", lowered)
     ):
         return _unsupported(
-            "Product deletion is not supported. Seller Copilot can only preview stock, price, and create-product changes after approval."
+            "Product deletion is not supported. Seller Copilot can only preview stock, price, sale-state, order-status, and create-product changes after approval."
         )
     if re.search(r"\b(hide|hidden|unpublish|publish|visibility)\b", lowered) and (
         _PRODUCT_KEYWORDS.search(lowered)
@@ -125,12 +128,8 @@ def interpret_seller_request_rules(message: str) -> SellerInterpretation:
         return _unsupported(
             "Product visibility editing is not supported because the backend catalog has no visibility state."
         )
-    if re.search(r"\b(mark|put|enable|turn\s+on|toggle)\b.+\bon\s+sale\b", lowered):
-        return _unsupported(
-            "Enabling or toggling sale state is not supported in v1. Seller Copilot can edit base prices, or sale prices on products already marked on sale."
-        )
     if re.search(
-        r"\b(cart|place\s+(?:an\s+)?order|checkout\b|buy\s+now|cash\s+on\s+delivery|cancel\s+(?:my\s+)?order)\b",
+        r"\b(cart|place\s+(?:an\s+)?order|checkout\b|buy\s+now|cash\s+on\s+delivery)\b",
         lowered,
     ):
         return _unsupported(
@@ -140,8 +139,16 @@ def interpret_seller_request_rules(message: str) -> SellerInterpretation:
     cmd_text = _strip_conversational_prefix(text)
     cmd_lowered = cmd_text.lower()
 
+    order_result = _interpret_order_command(cmd_text, cmd_lowered)
+    if order_result is not None:
+        return order_result
+
     if re.match(r"^(create|add)\b", cmd_lowered) and re.search(r"\b(product|listing|item)\b", cmd_lowered):
         return _interpret_create_product(cmd_text)
+
+    sale_toggle_result = _interpret_sale_toggle_command(cmd_text)
+    if sale_toggle_result is not None:
+        return sale_toggle_result
 
     write_result = _interpret_write_command(cmd_text)
     if write_result is not None:
@@ -637,6 +644,164 @@ def _build_adjustment_interpretation(match: re.Match, *, price: bool) -> SellerI
     )
 
 
+def _normalize_order_status(raw: Optional[str]) -> Optional[str]:
+    if not raw:
+        return None
+    low = raw.lower().strip()
+    if low == "canceled":
+        return "cancelled"
+    if low in {"pending", "processing", "shipped", "delivered", "cancelled"}:
+        return low
+    return None
+
+
+def _interpret_order_command(text: str, lowered: str) -> Optional[SellerInterpretation]:
+    ord_num_match = _ORDER_NUMBER_RE.search(text)
+    oid_match = _OBJECT_ID.search(text)
+    order_ref = ord_num_match.group(0).upper() if ord_num_match else (oid_match.group(0).lower() if oid_match else None)
+
+    mentions_product = bool(
+        re.search(
+            r"\b(product|products|stock|restock|refill|base\s+price|sale\s+price|on\s+sale|off\s+sale|from\s+sale|price)\b",
+            lowered,
+        )
+    )
+    mentions_order_word = bool(re.search(r"\borders?\b", lowered))
+    if not (ord_num_match or mentions_order_word):
+        return None
+    if mentions_product and not mentions_order_word and not ord_num_match:
+        return None
+
+    # Guided selection from clickable button: "select order <id>"
+    if re.match(r"^(?:select|choose|pick|manage|open)\s+(?:the\s+)?order\b", lowered) and order_ref:
+        return SellerInterpretation(
+            kind=SellerIntentType.UPDATE_ORDER_STATUS,
+            order_ref=order_ref,
+        )
+
+    # Direct cancel order command: "cancel order ORD-..." or "cancel ORD-..." or "cancel an order"
+    if re.match(r"^cancel\b", lowered) or re.search(r"\bcancel\s+(?:the\s+|this\s+|an?\s+)?order\b", lowered):
+        return SellerInterpretation(
+            kind=SellerIntentType.UPDATE_ORDER_STATUS,
+            order_ref=order_ref,
+            target_order_status="cancelled",
+        )
+
+    # Direct status update WITH status word:
+    # - "set order <id> status to shipped"
+    # - "change order status of <id> to shipped"
+    # - "mark order <id> as shipped"
+    # - "ORD-123 to cancelled"
+    status_match = re.search(rf"\b(?:to|as|status\s+to|status\s*[:=]?)\s*{_ORDER_STATUS_WORDS}\b", lowered)
+    if not status_match and order_ref and re.search(rf"\b{_ORDER_STATUS_WORDS}\b", lowered):
+        status_match = re.search(rf"\b{_ORDER_STATUS_WORDS}\b", lowered)
+
+    wants_update = bool(
+        re.search(r"\b(update|change|set|mark|move|transition|manage|edit|advance|fulfill)\b", lowered)
+        or (order_ref and status_match)
+    )
+    if wants_update:
+        target_status = _normalize_order_status(status_match.group(1)) if status_match else None
+        return SellerInterpretation(
+            kind=SellerIntentType.UPDATE_ORDER_STATUS,
+            order_ref=order_ref,
+            target_order_status=target_status,
+        )
+
+    # Read seller orders: "did i get any orders", "do i have any orders", "show my orders", "pending orders", "status of order ORD-..."
+    if re.search(
+        r"\b(did\s+i\s+(?:get|have|receive)|do\s+i\s+have|have\s+i\s+(?:got|received)|show|list|view|check|get|see|what\s+are|which|any|my|status\s+of|received|new|active|open|pending|processing|shipped|delivered|cancelled)\b",
+        lowered,
+    ) or order_ref:
+        status_filter = None
+        if not order_ref:
+            sf_match = re.search(rf"\b{_ORDER_STATUS_WORDS}\b", lowered)
+            if sf_match:
+                status_filter = _normalize_order_status(sf_match.group(1))
+        return SellerInterpretation(
+            kind=SellerIntentType.READ_ORDERS,
+            order_ref=order_ref,
+            order_status_filter=status_filter,
+        )
+
+    return None
+
+
+def _interpret_sale_toggle_command(text: str) -> Optional[SellerInterpretation]:
+    lowered = text.lower().strip()
+
+    # Remove / disable sale -> restores original base price.
+    disable_match = re.match(
+        r"^(?:remove|take|pull)\s+(?P<target>.+?)\s+(?:from|off)\s+(?:the\s+)?sale\s*[.!?]?$",
+        lowered,
+    )
+    if not disable_match:
+        disable_match = re.match(
+            r"^(?:turn\s+off|disable|end|stop|unset|cancel)\s+(?:the\s+)?sale\s+(?:on|for|of)\s+(?P<target>.+?)\s*[.!?]?$",
+            lowered,
+        )
+    if disable_match:
+        target = disable_match.group("target").strip(" .!?")
+        if target in _PRONOUN_TARGETS:
+            return _clarification(
+                "Which product should I remove from sale? Tell me the product name or a filter (like 'on sale products')."
+            )
+        return _build_write_interpretation(
+            action_type="disable_sale",
+            value=Decimal("0"),
+            target=target,
+        )
+
+    # Put / mark / enable sale WITH explicit sale price.
+    enable_with_price = re.match(
+        rf"^(?:put|mark|place|set|list|turn\s+on|enable)\s+(?P<target>.+?)\s+(?:on\s+sale|for\s+sale)\s+(?:at|for|with\s+(?:a\s+)?sale\s+price(?:\s+of)?|with\s+price(?:\s+of)?|to|@)\s+{_MONEY_PREFIX}{_PRICE_NUMBER}\s*[.!?]?$",
+        lowered,
+    )
+    if not enable_with_price:
+        enable_with_price = re.match(
+            rf"^(?:turn\s+on|enable)\s+(?:the\s+)?sale\s+(?:on|for|of)\s+(?P<target>.+?)\s+(?:at|for|with\s+(?:a\s+)?sale\s+price(?:\s+of)?|to|@)\s+{_MONEY_PREFIX}{_PRICE_NUMBER}\s*[.!?]?$",
+            lowered,
+        )
+    if enable_with_price:
+        target = enable_with_price.group("target").strip(" .!?")
+        price_str = enable_with_price.group(2)
+        if target in _PRONOUN_TARGETS:
+            return _clarification(
+                f"Which product should I put on sale at ₹{price_str}? Tell me the product name."
+            )
+        try:
+            price = Decimal(price_str)
+        except InvalidOperation:
+            return _clarification("Please provide a valid positive sale price (for example: '₹299').")
+        return _build_write_interpretation(
+            action_type="enable_sale",
+            value=price,
+            target=target,
+        )
+
+    # Put / mark / enable sale WITHOUT sale price -> ask for sale price and remember target!
+    enable_no_price = re.match(
+        r"^(?:put|mark|place|set|list)\s+(?P<target>.+?)\s+on\s+sale\s*[.!?]?$",
+        lowered,
+    )
+    if not enable_no_price:
+        enable_no_price = re.match(
+            r"^(?:turn\s+on|enable)\s+(?:the\s+)?sale\s+(?:on|for|of)\s+(?P<target>.+?)\s*[.!?]?$",
+            lowered,
+        )
+    if enable_no_price:
+        target = enable_no_price.group("target").strip(" .!?")
+        if target in _PRONOUN_TARGETS:
+            return _clarification(
+                "Which product should I put on sale, and what sale price would you like?"
+            )
+        return _clarification(
+            f'What sale price would you like to set for "{target}"? (It must be positive and below the base price.)'
+        )
+
+    return None
+
+
 def _build_write_interpretation(action_type: str, value: Decimal, target: str) -> SellerInterpretation:
     try:
         selector = parse_product_selector(target)
@@ -694,10 +859,24 @@ def _interpret_create_product(text: str) -> SellerInterpretation:
 
     missing = draft.missing_required_fields()
     if missing:
+        captured_parts = []
+        if draft.name:
+            captured_parts.append(f"name={draft.name}")
+        if draft.description:
+            captured_parts.append(f"description={draft.description}")
+        if draft.category:
+            captured_parts.append(f"category={draft.category}")
+        if draft.pet_type:
+            captured_parts.append(f"pet_type={draft.pet_type}")
+        if draft.price is not None:
+            captured_parts.append(f"price=₹{draft.price}")
+        if draft.stock is not None:
+            captured_parts.append(f"stock={draft.stock}")
+        got_prefix = f"Got so far: {', '.join(captured_parts)}. " if captured_parts else ""
         return _clarification(
-            "I can draft that product, but I still need: "
+            f"{got_prefix}I can draft that product, but I still need: "
             + ", ".join(missing)
-            + ". You can reply as: name=...; description=...; category=...; pet_type=...; price=...; stock=..."
+            + ". You can reply with just the missing value(s) or as: name=...; description=...; category=...; pet_type=...; price=...; stock=..."
         )
     return SellerInterpretation(kind=SellerIntentType.CREATE_PRODUCT, create=draft)
 
@@ -854,9 +1033,13 @@ class SellerRequestInterpreter:
         conversation: Iterable[LLMMessage | Mapping[str, str]] = (),
     ) -> SellerInterpretation:
         conversation = list(conversation)
-        effective_message = self._merge_price_unit_followup(message, conversation)
+        create_result = self._accumulate_create_draft(message, conversation)
+        if create_result is not None:
+            return create_result
+        effective_message = self._merge_sale_toggle_followup(message, conversation)
+        effective_message = self._merge_pending_sale_price_followup(effective_message, conversation)
+        effective_message = self._merge_price_unit_followup(effective_message, conversation)
         effective_message = self._merge_price_kind_followup(effective_message, conversation)
-        effective_message = self._merge_create_followup(effective_message, conversation)
         effective_message = self._merge_stock_followup(effective_message, conversation)
         effective_message = self._merge_product_pronoun_followup(effective_message, conversation)
         pending_result = self._merge_pending_write_followup(effective_message, conversation)
@@ -1230,6 +1413,306 @@ class SellerRequestInterpreter:
                 return qualified_price.sub(desired_field, previous, count=1)
             return re.sub(r"\bprice\b", desired_field, previous, count=1, flags=re.IGNORECASE)
         return message
+
+    @classmethod
+    def _active_window(
+        cls,
+        conversation: Iterable[LLMMessage | Mapping[str, str]],
+    ) -> list[tuple[str, str]]:
+        """Messages since the last completed/rejected operation."""
+        msgs = cls._conversation_messages(conversation)
+        window: list[tuple[str, str]] = []
+        for role, content in reversed(msgs):
+            if role == "assistant" and re.search(
+                r"\bcatalog operation op_|\bapplied all\b|\bwas rejected\b",
+                content,
+                re.IGNORECASE,
+            ):
+                break
+            window.append((role, content))
+        window.reverse()
+        return window
+
+    @classmethod
+    def _merge_sale_toggle_followup(
+        cls,
+        message: str,
+        conversation: Iterable[LLMMessage | Mapping[str, str]],
+    ) -> str:
+        cleaned = _strip_conversational_prefix(message.strip())
+        low = cleaned.lower()
+        disable_it = re.fullmatch(
+            r"(?:remove|take|pull)\s+(it|them|this|that)\s+(?:from|off)\s+(?:the\s+)?sale\s*[.!?]?",
+            low,
+        ) or re.fullmatch(
+            r"(?:turn\s+off|disable|end|stop|unset)\s+(?:the\s+)?sale\s+(?:on|for|of)\s+(it|them|this|that)\s*[.!?]?",
+            low,
+        )
+        enable_it_price = re.fullmatch(
+            rf"(?:put|mark|place|set|enable)\s+(it|them|this|that)\s+on\s+sale\s+(?:at|for|with\s+(?:a\s+)?sale\s+price(?:\s+of)?|to|@)\s+{_MONEY_PREFIX}{_PRICE_NUMBER}\s*[.!?]?",
+            low,
+        )
+        enable_it_no_price = re.fullmatch(
+            r"(?:put|mark|place|set|enable)\s+(it|them|this|that)\s+on\s+sale\s*[.!?]?",
+            low,
+        )
+        if not (disable_it or enable_it_price or enable_it_no_price):
+            return message
+
+        window = cls._active_window(conversation)
+        product_name = cls._last_referenced_product_name(
+            [{"role": r, "content": c} for r, c in window]
+        )
+        if not product_name:
+            return message
+        quoted = f'"{product_name}"'
+        if disable_it:
+            return f"remove {quoted} from sale"
+        if enable_it_price:
+            return f"put {quoted} on sale at {enable_it_price.group(2)}"
+        return f"put {quoted} on sale"
+
+    @classmethod
+    def _merge_pending_sale_price_followup(
+        cls,
+        message: str,
+        conversation: Iterable[LLMMessage | Mapping[str, str]],
+    ) -> str:
+        window = cls._active_window(conversation)
+        if not window or window[-1][0] != "assistant":
+            return message
+        last_assistant = window[-1][1]
+        ask_match = re.search(
+            r'what\s+sale\s+price\s+would\s+you\s+like\s+to\s+set\s+for\s+"([^"]+)"',
+            last_assistant,
+            re.IGNORECASE,
+        )
+        if not ask_match:
+            return message
+        target = ask_match.group(1).strip()
+        price_match = re.fullmatch(
+            rf"\s*(?:at|for|to|sale\s+price(?:\s+is|\s+of)?\s*[:=]?)?\s*{_MONEY_PREFIX}{_PRICE_NUMBER}\s*[.!?]?\s*",
+            message,
+            re.IGNORECASE,
+        )
+        if not price_match:
+            return message
+        return f'put "{target}" on sale at {price_match.group(1)}'
+
+    @classmethod
+    def _accumulate_create_draft(
+        cls,
+        message: str,
+        conversation: Iterable[LLMMessage | Mapping[str, str]],
+    ) -> Optional[SellerInterpretation]:
+        """Accumulate create-product fields across multiple turns until all 6 are present."""
+        window = cls._active_window(conversation)
+        if not window:
+            return None
+
+        # Only activate when the last assistant message was a create-product draft prompt.
+        last_role, last_content = window[-1]
+        if last_role != "assistant":
+            return None
+        is_create_prompt = bool(
+            re.search(r"i\s+can\s+draft\s+that\s+product,\s+but\s+i\s+still\s+need:", last_content, re.IGNORECASE)
+            or re.search(r"i\s+still\s+need\b.*\b(?:name|description|category|pet[\s_]*type|price|stock)\b", last_content, re.IGNORECASE)
+            or re.search(r"the\s+product\s+draft\s+has\s+an\s+invalid\s+field", last_content, re.IGNORECASE)
+        )
+        if not is_create_prompt:
+            return None
+
+        # If the user explicitly switches to a totally different command, exit draft flow cleanly.
+        stripped = message.strip()
+        cmd_lower = _strip_conversational_prefix(stripped).lower()
+        if not stripped:
+            return None
+        if (
+            _APPROVAL_TEXT_RE.fullmatch(cmd_lower)
+            or _REJECTION_TEXT_RE.fullmatch(cmd_lower)
+            or _GREETING_OR_HELP_RE.search(cmd_lower)
+            or re.match(
+                r"^(?:list|show|display|view|check|compare|delete|hide|unpublish|put|mark|remove|take|set\s+(?:stock|base\s+price|sale\s+price)|update\s+(?:stock|base\s+price|sale\s+price|price)|raise|increase|increment|decrease|reduce|lower|restock|stock\s+of|price\s+of|which|what|how\s+many|do\s+i\s+have|does\s+any)\b",
+                cmd_lower,
+            )
+        ):
+            return None
+
+        # Collect the start of the active create command and all subsequent user replies.
+        create_start_idx: Optional[int] = None
+        for idx in range(len(window) - 1, -1, -1):
+            role, content = window[idx]
+            if role == "user" and re.match(r"^\s*(?:create|add)\b", _strip_conversational_prefix(content), re.IGNORECASE):
+                if re.search(r"\b(product|listing|item)\b", content, re.IGNORECASE):
+                    create_start_idx = idx
+                    break
+        if create_start_idx is None:
+            return None
+
+        user_turns = [
+            content
+            for role, content in window[create_start_idx:]
+            if role == "user"
+        ]
+        user_turns.append(stripped)
+
+        fields: dict = {
+            "name": None,
+            "description": None,
+            "category": None,
+            "pet_type": None,
+            "price": None,
+            "stock": None,
+        }
+        valid_categories = [value for _, value in _CATEGORIES]
+        valid_pet_types = ["dog", "cat", "bird", "rabbit", "all", "other"]
+
+        def _parse_turn_into_fields(turn_text: str) -> None:
+            t = " ".join(turn_text.strip().split())
+            tl = t.lower()
+
+            # Key-value extractions (always win for explicit fields).
+            name_val = _extract_text_field(t, "name") or _extract_quoted_after(t, ("named", "called"))
+            desc_val = _extract_text_field(t, "description")
+            cat_val = _extract_enum_field(tl, "category", valid_categories)
+            pet_val = _extract_pet_type_field(tl)
+            price_val = _extract_money_field(tl)
+            stock_val = _extract_stock_field(tl)
+
+            matched_any = False
+            if name_val is not None:
+                fields["name"] = name_val
+                matched_any = True
+            if desc_val is not None:
+                fields["description"] = desc_val
+                matched_any = True
+            if cat_val is not None:
+                fields["category"] = cat_val
+                matched_any = True
+            if pet_val is not None:
+                fields["pet_type"] = pet_val
+                matched_any = True
+            if price_val is not None:
+                fields["price"] = price_val
+                matched_any = True
+            if stock_val is not None:
+                fields["stock"] = stock_val
+                matched_any = True
+
+            # Initial create concept extraction (name/description/category/pet_type).
+            cmd_t = _strip_conversational_prefix(t)
+            if re.match(r"^(?:create|add)\b", cmd_t, re.IGNORECASE) and re.search(r"\b(product|listing|item)\b", cmd_t, re.IGNORECASE):
+                concept = _extract_creation_concept(cmd_t)
+                if concept:
+                    inferred = parse_product_selector(concept)
+                    if fields["category"] is None and inferred.category is not None:
+                        fields["category"] = inferred.category
+                    if fields["pet_type"] is None and inferred.pet_type is not None:
+                        fields["pet_type"] = inferred.pet_type
+                    if fields["name"] is None:
+                        cleaned_c = re.sub(r"\s+", " ", concept).strip(" .;-")
+                        words = cleaned_c.split()[:8]
+                        if words:
+                            fields["name"] = " ".join(words).title()[:100].strip()
+                    if fields["description"] is None:
+                        cleaned_c = " ".join(concept.strip(" .;-").split())
+                        if len(cleaned_c) >= 10:
+                            fields["description"] = cleaned_c[:500]
+                        elif fields["name"]:
+                            fields["description"] = f"{fields['name']} catalog listing draft for pets."
+                return
+
+            # Also accept natural category/pet phrases even without "category=" / "pet_type=".
+            if cat_val is None:
+                for pat, val in _CATEGORIES:
+                    clean_pat = re.sub(r"^\\b|\\b$", "", pat)
+                    if re.fullmatch(clean_pat, tl.strip(" .!?")):
+                        fields["category"] = val
+                        matched_any = True
+                        break
+            if pet_val is None:
+                for pat, val in _PET_TYPES:
+                    clean_pat = re.sub(r"^\\b|\\b$", "", pat)
+                    if re.fullmatch(clean_pat, tl.strip(" .!?")) or re.fullmatch(
+                        rf"for\s+{clean_pat}", tl.strip(" .!?")
+                    ):
+                        fields["pet_type"] = val
+                        matched_any = True
+                        break
+                if tl.strip(" .!?") in {"all", "all pets", "for all pets"}:
+                    fields["pet_type"] = "all"
+                    matched_any = True
+                elif tl.strip(" .!?") == "other" and fields["pet_type"] is None and fields["category"] is not None:
+                    fields["pet_type"] = "other"
+                    matched_any = True
+
+            # Bare currency amount like "₹299" -> price.
+            if not matched_any and re.fullmatch(r"(?:₹|rs\.?|inr)\s*\d+(?:\.\d{1,2})?", tl):
+                num = re.search(r"\d+(?:\.\d{1,2})?", tl)
+                if num:
+                    fields["price"] = Decimal(num.group(0))
+                    matched_any = True
+
+            # Bare stock quantity like "20 units" -> stock.
+            if not matched_any and re.fullmatch(r"\d+\s*(?:units?|pcs|pieces?|qty|in\s+stock)", tl):
+                num = re.search(r"\d+", tl)
+                if num:
+                    fields["stock"] = int(num.group(0))
+                    matched_any = True
+
+            # Bare number or free-text reply fills the next obvious missing field!
+            if not matched_any:
+                missing_now = [k for k, v in fields.items() if v is None]
+                if re.fullmatch(r"\d+(?:\.\d{1,2})?", tl):
+                    if "price" in missing_now and "stock" not in missing_now:
+                        fields["price"] = Decimal(tl)
+                    elif "stock" in missing_now and "price" not in missing_now and "." not in tl:
+                        fields["stock"] = int(tl)
+                    elif "price" in missing_now:
+                        fields["price"] = Decimal(tl)
+                elif len(t) >= 2:
+                    if missing_now == ["description"] or (
+                        "description" in missing_now and "name" not in missing_now and len(t) >= 10
+                    ):
+                        fields["description"] = t[:500]
+                    elif missing_now == ["name"] or (
+                        "name" in missing_now and len(t.split()) <= 8
+                    ):
+                        fields["name"] = t[:100]
+
+        for turn_text in user_turns:
+            _parse_turn_into_fields(turn_text)
+
+        # Auto-infer missing name/description/category/pet_type if nothing else matches? No — keep explicit!
+        try:
+            draft = SellerCreateProductDraft(**fields)
+        except ValidationError:
+            return _clarification(
+                "One of those product draft values is invalid. Check the name (min 2 chars), description (min 10 chars), category, pet type, positive price, and nonnegative stock."
+            )
+
+        missing = draft.missing_required_fields()
+        if missing:
+            captured_parts = []
+            if draft.name:
+                captured_parts.append(f"name={draft.name}")
+            if draft.description:
+                captured_parts.append(f"description={draft.description}")
+            if draft.category:
+                captured_parts.append(f"category={draft.category}")
+            if draft.pet_type:
+                captured_parts.append(f"pet_type={draft.pet_type}")
+            if draft.price is not None:
+                captured_parts.append(f"price=₹{draft.price}")
+            if draft.stock is not None:
+                captured_parts.append(f"stock={draft.stock}")
+            got_prefix = f"Got so far: {', '.join(captured_parts)}. " if captured_parts else ""
+            return _clarification(
+                f"{got_prefix}I can draft that product, but I still need: "
+                + ", ".join(missing)
+                + ". You can reply with just the missing value(s) or as: name=...; description=...; category=...; pet_type=...; price=...; stock=..."
+            )
+        return SellerInterpretation(kind=SellerIntentType.CREATE_PRODUCT, create=draft)
 
     @classmethod
     def _merge_create_followup(

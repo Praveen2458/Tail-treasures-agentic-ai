@@ -346,12 +346,16 @@ async def test_round2_to_round4_natural_seller_phrasings_and_safety() -> None:
         "delete Pro Deshedding Grooming Brush",
         "hide my cat toys",
         "unpublish all dog food",
-        "mark my cat toys on sale",
         "show customer cart",
         "add dog food to my cart",
         "checkout now",
     ):
         assert interpret_seller_request_rules(blocked).kind == SellerIntentType.UNSUPPORTED, blocked
+
+    # "mark my cat toys on sale" now asks for a sale price instead of refusing!
+    sale_ask = interpret_seller_request_rules("mark my cat toys on sale")
+    assert sale_ask.kind == SellerIntentType.CLARIFICATION
+    assert "sale price" in (sale_ask.clarification_question or "").lower()
 
     interpreter = SellerRequestInterpreter(FakeLLMProvider())
     convo = [{"role": "user", "content": "Which of my products are out of stock?"}]
@@ -533,3 +537,102 @@ async def test_stock_bounds_extremum_and_multiturn_increment_memory() -> None:
         {"role": "assistant", "content": "Matching seller products (2 found): - Oatmeal Soothing Dog Shampoo: stock 3, base ₹399.00 - Pro Deshedding Grooming Brush: stock 0, base ₹699.00"},
     ]
     assert SellerRequestInterpreter._last_referenced_product_name(flat_multi) is None
+
+
+async def test_multiturn_create_product_draft_accumulates_all_fields() -> None:
+    interpreter = SellerRequestInterpreter(FakeLLMProvider())
+    convo = []
+
+    r1 = await interpreter.interpret("create a product", conversation=convo)
+    assert r1.kind == SellerIntentType.CLARIFICATION
+    convo += [{"role": "user", "content": "create a product"}, {"role": "assistant", "content": r1.clarification_question}]
+
+    r2 = await interpreter.interpret("name=Catnip Bell Ball", conversation=convo)
+    assert r2.kind == SellerIntentType.CLARIFICATION
+    assert "Catnip Bell Ball" in (r2.clarification_question or "")
+    convo += [{"role": "user", "content": "name=Catnip Bell Ball"}, {"role": "assistant", "content": r2.clarification_question}]
+
+    r3 = await interpreter.interpret("Soft plush catnip ball with bell for indoor cats", conversation=convo)
+    assert r3.kind == SellerIntentType.CLARIFICATION
+    assert "Catnip Bell Ball" in (r3.clarification_question or "")
+    assert "Soft plush catnip ball" in (r3.clarification_question or "")
+    convo += [{"role": "user", "content": "Soft plush catnip ball with bell for indoor cats"}, {"role": "assistant", "content": r3.clarification_question}]
+
+    r4 = await interpreter.interpret("toys", conversation=convo)
+    assert r4.kind == SellerIntentType.CLARIFICATION
+    assert "category=toys" in (r4.clarification_question or "")
+    convo += [{"role": "user", "content": "toys"}, {"role": "assistant", "content": r4.clarification_question}]
+
+    r5 = await interpreter.interpret("cat", conversation=convo)
+    assert r5.kind == SellerIntentType.CLARIFICATION
+    assert "pet_type=cat" in (r5.clarification_question or "")
+    convo += [{"role": "user", "content": "cat"}, {"role": "assistant", "content": r5.clarification_question}]
+
+    r6 = await interpreter.interpret("299", conversation=convo)
+    assert r6.kind == SellerIntentType.CLARIFICATION
+    assert "price=₹299" in (r6.clarification_question or "")
+    convo += [{"role": "user", "content": "299"}, {"role": "assistant", "content": r6.clarification_question}]
+
+    r7 = await interpreter.interpret("20", conversation=convo)
+    assert r7.kind == SellerIntentType.CREATE_PRODUCT
+    assert r7.create is not None
+    assert r7.create.name == "Catnip Bell Ball"
+    assert r7.create.description == "Soft plush catnip ball with bell for indoor cats"
+    assert r7.create.category == "toys"
+    assert r7.create.pet_type == "cat"
+    assert r7.create.price == Decimal("299")
+    assert r7.create.stock == 20
+
+
+async def test_put_on_sale_and_remove_from_sale_interpretations() -> None:
+    interpreter = SellerRequestInterpreter(FakeLLMProvider())
+
+    # Without price -> asks for sale price, remembers product on next turn!
+    ask = await interpreter.interpret("put Oatmeal Soothing Dog Shampoo on sale")
+    assert ask.kind == SellerIntentType.CLARIFICATION
+    assert "sale price" in (ask.clarification_question or "").lower()
+
+    convo = [
+        {"role": "user", "content": "put Oatmeal Soothing Dog Shampoo on sale"},
+        {"role": "assistant", "content": ask.clarification_question},
+    ]
+    enable = await interpreter.interpret("299", conversation=convo)
+    assert enable.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert enable.write is not None
+    assert enable.write.action_type == "enable_sale"
+    assert enable.write.value == Decimal("299")
+    assert "oatmeal" in (enable.write.selector.search or "").lower()
+
+    # With price in a single turn
+    one_turn = interpret_seller_request_rules("put Oatmeal Soothing Dog Shampoo on sale at ₹299")
+    assert one_turn.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert one_turn.write is not None
+    assert one_turn.write.action_type == "enable_sale"
+    assert one_turn.write.value == Decimal("299")
+
+    # Remove from sale (must NOT hit delete refusal!)
+    rem = interpret_seller_request_rules("remove Oatmeal Soothing Dog Shampoo from sale")
+    assert rem.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert rem.write is not None
+    assert rem.write.action_type == "disable_sale"
+    assert "oatmeal" in (rem.write.selector.search or "").lower()
+
+    off = interpret_seller_request_rules("take Feather Wand Teaser Cat Toy off sale")
+    assert off.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert off.write is not None
+    assert off.write.action_type == "disable_sale"
+
+    # Pronoun follow-up for sale toggle
+    p_convo = [
+        {"role": "user", "content": "stock of Oatmeal Soothing Dog Shampoo"},
+        {"role": "assistant", "content": "Matching seller products (1 found): - Oatmeal Soothing Dog Shampoo: stock 23, base ₹399.00"},
+    ]
+    p_on = await interpreter.interpret("put it on sale at 299", conversation=p_convo)
+    assert p_on.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert p_on.write is not None and p_on.write.action_type == "enable_sale"
+    assert p_on.write.value == Decimal("299")
+    assert "oatmeal" in (p_on.write.selector.search or "").lower()
+
+    p_off = await interpreter.interpret("remove it from sale", conversation=p_convo)
+    assert p_off.kind == SellerIntentType.UPDATE_PRODUCTS
+    assert p_off.write is not None and p_off.write.action_type == "disable_sale"

@@ -20,6 +20,13 @@ from app.schemas.storage import ChatMessageRecord, OperationItemInput, ThreadRec
 from app.seller_advice import build_price_sanity_advice, format_inventory_response
 from app.seller_interpreter import SellerRequestInterpreter, is_safe_seller_general_chat
 from app.seller_preview import PreparedSellerOperation, prepare_seller_operation
+from app.tools.seller_orders import (
+    SellerOrderAccessError,
+    SellerOrderInputError,
+    SellerOrderReadTools,
+    SellerOrderSummary,
+    allowed_next_order_statuses,
+)
 from app.tools.seller_products import SellerProductAccessError, SellerProductReadTools
 
 logger = logging.getLogger(__name__)
@@ -32,6 +39,7 @@ class SellerGraphState(TypedDict, total=False):
     outcome: str
     assistant_text: str
     clarification_question: Optional[str]
+    options: Optional[List[Dict[str, str]]]
     refusal_reason: Optional[str]
     preview: Optional[Dict[str, Any]]
     operation_action: Optional[Dict[str, Any]]
@@ -44,6 +52,7 @@ class SellerWorkflowResult:
     outcome: str
     assistant_text: str
     clarification_question: Optional[str] = None
+    options: Optional[List[Dict[str, str]]] = None
     prepared_operation: Optional[PreparedSellerOperation] = None
 
 
@@ -63,6 +72,7 @@ class SellerCopilotWorkflow:
         checkpointer: Optional[AsyncSqliteSaver] = None,
     ) -> None:
         self._read_tools = SellerProductReadTools(backend_client)
+        self._seller_order_tools = SellerOrderReadTools(backend_client)
         self._interpreter = SellerRequestInterpreter(llm_provider)
         self._settings = settings
         self._checkpointer = checkpointer
@@ -166,10 +176,22 @@ class SellerCopilotWorkflow:
                 "assistant_text": "I could not determine a safe seller catalog operation.",
             }
 
+        async def read_orders_node(state: SellerGraphState) -> Dict[str, Any]:
+            interpretation = SellerInterpretation.model_validate(state["interpretation"])
+            return await self._read_orders(token=token, user=user, interpretation=interpretation)
+
+        async def update_order_node(state: SellerGraphState) -> Dict[str, Any]:
+            interpretation = SellerInterpretation.model_validate(state["interpretation"])
+            return await self._prepare_order_status_update(token=token, user=user, interpretation=interpretation)
+
         def route_interpretation(state: SellerGraphState) -> str:
             interpretation = SellerInterpretation.model_validate(state["interpretation"])
             if interpretation.kind == SellerIntentType.READ_INVENTORY:
                 return "read_inventory"
+            if interpretation.kind == SellerIntentType.READ_ORDERS:
+                return "read_orders"
+            if interpretation.kind == SellerIntentType.UPDATE_ORDER_STATUS:
+                return "update_order"
             if interpretation.kind == SellerIntentType.PRICE_ADVICE:
                 return "price_advice"
             if interpretation.kind in {SellerIntentType.UPDATE_PRODUCTS, SellerIntentType.CREATE_PRODUCT}:
@@ -198,6 +220,8 @@ class SellerCopilotWorkflow:
         builder = StateGraph(SellerGraphState)
         builder.add_node("interpret", interpret_node)
         builder.add_node("read_inventory", read_node)
+        builder.add_node("read_orders", read_orders_node)
+        builder.add_node("update_order", update_order_node)
         builder.add_node("price_advice", advice_node)
         builder.add_node("prepare_write", prepare_write_node)
         builder.add_node("finish", finish_node)
@@ -207,16 +231,229 @@ class SellerCopilotWorkflow:
             route_interpretation,
             {
                 "read_inventory": "read_inventory",
+                "read_orders": "read_orders",
+                "update_order": "update_order",
                 "price_advice": "price_advice",
                 "prepare_write": "prepare_write",
                 "finish": "finish",
             },
         )
         builder.add_edge("read_inventory", END)
+        builder.add_edge("read_orders", END)
+        builder.add_edge("update_order", END)
         builder.add_edge("price_advice", END)
         builder.add_edge("prepare_write", END)
         builder.add_edge("finish", END)
         return builder.compile(checkpointer=self._checkpointer)
+
+    async def _read_orders(
+        self,
+        *,
+        token: str,
+        user: CurrentUser,
+        interpretation: SellerInterpretation,
+    ) -> Dict[str, Any]:
+        try:
+            if interpretation.order_ref:
+                order = await self._seller_order_tools.find_seller_order_by_ref(
+                    token,
+                    user,
+                    interpretation.order_ref,
+                )
+                if order is None:
+                    return {
+                        "outcome": "assistant",
+                        "assistant_text": f"I could not find order {interpretation.order_ref} containing your products.",
+                    }
+                return {"outcome": "assistant", "assistant_text": _format_seller_order_detail(order)}
+
+            snapshot = await self._seller_order_tools.list_seller_orders(
+                token,
+                user,
+                limit=50,
+                status=interpretation.order_status_filter,
+            )
+        except (SellerOrderAccessError, SellerOrderInputError) as exc:
+            return {"outcome": "unsupported", "assistant_text": str(exc), "refusal_reason": str(exc)}
+
+        if not snapshot.orders:
+            label = f" {interpretation.order_status_filter}" if interpretation.order_status_filter else ""
+            return {
+                "outcome": "assistant",
+                "assistant_text": f"You have no{label} orders containing your products right now.",
+            }
+        lines = [f"Your seller orders ({len(snapshot.orders)} of {snapshot.total_orders}):"]
+        for order in snapshot.orders[:20]:
+            ref = order.order_number or order.id[-8:]
+            items_summary = ", ".join(f"{it.name.content} (x{it.quantity})" for it in order.items[:3])
+            if len(order.items) > 3:
+                items_summary += f" +{len(order.items) - 3} more"
+            date_part = f" on {order.created_at[:10]}" if order.created_at else ""
+            lines.append(
+                f"- {ref}: {order.status} (payment: {order.payment_status or 'unknown'}) — {items_summary}{date_part}"
+            )
+        active = [o for o in snapshot.orders if o.is_active]
+        if active:
+            lines.append("\nTip: Say 'i want to update the order status' to pick an active order with buttons.")
+        return {"outcome": "assistant", "assistant_text": "\n".join(lines)}
+
+    async def _prepare_order_status_update(
+        self,
+        *,
+        token: str,
+        user: CurrentUser,
+        interpretation: SellerInterpretation,
+    ) -> Dict[str, Any]:
+        try:
+            # Step 1: No order selected yet -> list active (non-completed) orders as clickable buttons!
+            if not interpretation.order_ref:
+                snapshot = await self._seller_order_tools.list_seller_orders(
+                    token,
+                    user,
+                    limit=50,
+                    active_only=True,
+                )
+                if not snapshot.orders:
+                    msg = "You have no active (non-completed) orders to update right now."
+                    return {"outcome": "assistant", "assistant_text": msg}
+                desired = interpretation.target_order_status
+                options = []
+                for order in snapshot.orders[:15]:
+                    ref = order.order_number or order.id[-8:]
+                    short_ref = f"#{ref.split('-')[-1]}" if ref.startswith("ORD-") and "-" in ref else ref[-10:]
+                    label = f"{short_ref} · {order.status} ({order.item_count} item{'s' if order.item_count != 1 else ''})"
+                    value = (
+                        f"set order {order.id} status to {desired}"
+                        if desired
+                        else f"select order {order.id}"
+                    )
+                    options.append({"label": label, "value": value, "variant": "secondary"})
+                question = (
+                    f"Which active order would you like to mark as **{desired}**? Click an order below:"
+                    if desired
+                    else "Which order would you like to update? Click one of your active orders below:"
+                )
+                return {
+                    "outcome": "clarification",
+                    "assistant_text": question,
+                    "clarification_question": question,
+                    "options": options,
+                }
+
+            # Look up the chosen order inside seller scope.
+            order = await self._seller_order_tools.find_seller_order_by_ref(
+                token,
+                user,
+                interpretation.order_ref,
+            )
+            if order is None:
+                return {
+                    "outcome": "assistant",
+                    "assistant_text": f"I could not find order {interpretation.order_ref} containing your products.",
+                }
+            ref = order.order_number or order.id[-8:]
+            if not order.is_active:
+                return {
+                    "outcome": "assistant",
+                    "assistant_text": f"Order {ref} is already **{order.status}** and cannot be updated further.",
+                }
+
+            next_statuses = allowed_next_order_statuses(order.status)
+            # Step 2: Order selected, no new status yet -> show clickable status buttons!
+            if not interpretation.target_order_status:
+                items_txt = ", ".join(f"{it.name.content} (x{it.quantity})" for it in order.items[:3])
+                options = [
+                    {
+                        "label": "Cancel order" if st == "cancelled" else st.capitalize(),
+                        "value": f"set order {order.id} status to {st}",
+                        "variant": "danger" if st == "cancelled" else "primary",
+                    }
+                    for st in next_statuses
+                ]
+                question = (
+                    f"Order **{ref}** ({items_txt}) is currently **{order.status}**. "
+                    "Click the new status below:"
+                )
+                return {
+                    "outcome": "clarification",
+                    "assistant_text": question,
+                    "clarification_question": question,
+                    "options": options,
+                }
+
+            # Step 3: Both order and target status chosen -> validate and emit approval preview!
+            new_status = interpretation.target_order_status
+            if new_status == order.status:
+                return {
+                    "outcome": "assistant",
+                    "assistant_text": f"Order {ref} is already **{order.status}**.",
+                }
+            if new_status not in next_statuses:
+                options = [
+                    {
+                        "label": "Cancel order" if st == "cancelled" else st.capitalize(),
+                        "value": f"set order {order.id} status to {st}",
+                        "variant": "danger" if st == "cancelled" else "primary",
+                    }
+                    for st in next_statuses
+                ]
+                question = (
+                    f"Cannot move order **{ref}** from **{order.status}** to **{new_status}**. "
+                    "Choose one of the valid next statuses below:"
+                )
+                return {
+                    "outcome": "clarification",
+                    "assistant_text": question,
+                    "clarification_question": question,
+                    "options": options,
+                }
+
+            action = {"type": "set_order_status", "order_id": order.id, "status": new_status}
+            before = {"status": order.status, "order_number": order.order_number}
+            warnings = []
+            if new_status == "cancelled":
+                warnings.append("Cancelling this order will restore product stock (and refund if already paid).")
+            elif new_status == "delivered":
+                warnings.append("Marking as delivered marks payment as paid and records seller revenue.")
+            preview = OperationPreview(
+                summary=f"Update order {ref} status from {order.status} to {new_status}.",
+                changes=[
+                    {
+                        "target_id": order.id,
+                        "target_name": ref,
+                        "field": "order_status",
+                        "old_value": order.status,
+                        "new_value": new_status,
+                        "warning": warnings[0] if warnings else None,
+                    }
+                ],
+                warnings=warnings,
+                metadata={
+                    "action_count": 1,
+                    "order_count": 1,
+                    "validation": "seller_order_policy_v1",
+                    "execution": "exact_previewed_values_only",
+                },
+            )
+            item = OperationItemInput(
+                target_id=order.id,
+                action=action,
+                before=before,
+            )
+            assistant_text = (
+                f"I prepared a preview to update order **{ref}** from **{order.status}** to **{new_status}**. "
+                "Click **Approve** below to apply it."
+            )
+            return {
+                "outcome": "approval_ready",
+                "assistant_text": assistant_text,
+                "preview": preview.model_dump(mode="json"),
+                "operation_action": {"schema_version": 1, "actions": [action]},
+                "operation_items": [item.model_dump(mode="json")],
+                "operation_type": "seller_order_update",
+            }
+        except (SellerOrderAccessError, SellerOrderInputError) as exc:
+            return {"outcome": "unsupported", "assistant_text": str(exc), "refusal_reason": str(exc)}
 
     async def _prepare_update(
         self,
@@ -333,6 +570,16 @@ class SellerCopilotWorkflow:
         if create_count:
             assistant_text = (
                 "I prepared the product listing preview below. Review every field carefully; nothing will be created unless you approve it."
+            )
+        elif any(c.field == "disable_sale" for c in prepared.preview.changes):
+            assistant_text = (
+                f"I prepared a preview to remove {product_count} product(s) from sale and restore the original base price. "
+                "Review it carefully; nothing will be changed unless you approve it."
+            )
+        elif any(c.field == "enable_sale" for c in prepared.preview.changes):
+            assistant_text = (
+                f"I prepared a preview to put {product_count} product(s) on sale. "
+                "Review the base and sale prices carefully; nothing will be changed unless you approve it."
             )
         else:
             assistant_text = (
@@ -489,6 +736,10 @@ class SellerCopilotWorkflow:
             payload["delta"] = int(value)
         elif action_type in {"set_base_price", "set_sale_price"}:
             payload["price"] = str(value)
+        elif action_type == "enable_sale":
+            payload["sale_price"] = str(value)
+        elif action_type == "disable_sale":
+            pass
         elif action_type in {"adjust_base_price_amount", "adjust_sale_price_amount"}:
             payload["amount"] = str(value)
         else:
@@ -506,7 +757,7 @@ class SellerCopilotWorkflow:
     @staticmethod
     def _conversation_history(history: Sequence[ChatMessageRecord]) -> List[Dict[str, str]]:
         conversation: List[Dict[str, str]] = []
-        for record in list(history[:-1])[-10:]:
+        for record in list(history[:-1])[-20:]:
             if record.author not in {"user", "assistant"}:
                 continue
             content, _ = truncate_untrusted_text(record.content, max_length=1000)
@@ -528,5 +779,21 @@ class SellerCopilotWorkflow:
             outcome=state.get("outcome") or "error",
             assistant_text=state.get("assistant_text") or "I could not safely process that seller request.",
             clarification_question=state.get("clarification_question"),
+            options=state.get("options"),
             prepared_operation=prepared,
         )
+
+
+def _format_seller_order_detail(order: SellerOrderSummary) -> str:
+    ref = order.order_number or order.id[-8:]
+    lines = [
+        f"Order {ref}: **{order.status}** (payment: {order.payment_status or 'unknown'})",
+    ]
+    if order.created_at:
+        lines.append(f"Date: {order.created_at[:10]}")
+    for item in order.items:
+        price = f"₹{item.unit_price}" if item.unit_price is not None else "price unknown"
+        lines.append(f"- {item.name.content} × {item.quantity} ({price})")
+    if order.is_active:
+        lines.append(f"Say 'update order {ref}' to change its status.")
+    return "\n".join(lines)

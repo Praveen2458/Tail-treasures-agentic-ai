@@ -16,6 +16,7 @@ MoneyDecimal = Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=2)]
 class OperationType(str, Enum):
     SELLER_BULK_UPDATE = "seller_bulk_update"
     SELLER_CREATE_PRODUCT = "seller_create_product"
+    SELLER_ORDER_UPDATE = "seller_order_update"
     CART_FILL = "cart_fill"
     VET_BOOKING = "vet_booking"
 
@@ -107,6 +108,26 @@ class AdjustSalePricePercentAction(SellerActionBase):
         return value
 
 
+class EnableSaleAction(SellerActionBase):
+    type: Literal["enable_sale"]
+    product_id: ProductId
+    sale_price: MoneyDecimal
+
+
+class DisableSaleAction(SellerActionBase):
+    type: Literal["disable_sale"]
+    product_id: ProductId
+
+
+OrderStatusValue = Literal["pending", "processing", "shipped", "delivered", "cancelled"]
+
+
+class SetOrderStatusAction(SellerActionBase):
+    type: Literal["set_order_status"]
+    order_id: ProductId
+    status: OrderStatusValue
+
+
 class CreateProductAction(SellerActionBase):
     type: Literal["create_product"]
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
@@ -168,6 +189,8 @@ SellerAction = Annotated[
         SetSalePriceAction,
         AdjustSalePriceAmountAction,
         AdjustSalePricePercentAction,
+        EnableSaleAction,
+        DisableSaleAction,
         CreateProductAction,
     ],
     Field(discriminator="type"),

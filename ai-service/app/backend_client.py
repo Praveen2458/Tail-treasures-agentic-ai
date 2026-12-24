@@ -219,9 +219,9 @@ class BackendClient:
     ) -> Dict[str, Any]:
         """Update a strict subset of seller catalog fields through the verified JSON route."""
 
-        allowed_fields = {"stock", "price", "salePrice"}
+        allowed_fields = {"stock", "price", "salePrice", "onSale"}
         if not fields or any(field not in allowed_fields for field in fields):
-            raise ValueError("product update fields must be limited to stock, price, or salePrice")
+            raise ValueError("product update fields must be limited to stock, price, salePrice, or onSale")
         return await self._write_json(
             "PUT",
             f"/api/products/{product_id}",
@@ -288,7 +288,11 @@ class BackendClient:
     ) -> Dict[str, Any]:
         """Read the authenticated customer's own orders."""
 
-        params: Dict[str, Any] = {"page": page, "limit": limit}
+        params: Dict[str, Any] = {
+            "page": page,
+            "limit": limit,
+            "_agent_cache_bust": uuid4().hex,
+        }
         if status:
             params["status"] = status
         payload = await self._get_json("/api/orders/my-orders", token=token, params=params)
@@ -296,12 +300,55 @@ class BackendClient:
             raise BackendResponseError("Backend order list response had an invalid shape")
         return payload
 
+    async def list_seller_orders(
+        self,
+        token: str,
+        *,
+        page: int = 1,
+        limit: int = 50,
+        status: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Read orders containing products belonging to the authenticated seller."""
+
+        params: Dict[str, Any] = {
+            "page": page,
+            "limit": limit,
+            "_agent_cache_bust": uuid4().hex,
+        }
+        if status:
+            params["status"] = status
+        payload = await self._get_json("/api/orders/seller/my-orders", token=token, params=params)
+        if payload is None or not isinstance(payload.get("data"), list):
+            raise BackendResponseError("Backend seller order list response had an invalid shape")
+        return payload
+
+    async def update_order_status(
+        self,
+        token: str,
+        order_id: str,
+        status: str,
+    ) -> Dict[str, Any]:
+        """Update an order status through the verified seller/admin status route."""
+
+        allowed_statuses = {"pending", "processing", "shipped", "delivered", "cancelled"}
+        if status not in allowed_statuses:
+            raise ValueError(f"order status must be one of {sorted(allowed_statuses)}")
+        return await self._write_json(
+            "PATCH",
+            f"/api/orders/{order_id}/status",
+            token=token,
+            payload={"status": status},
+            expected_status=200,
+            operation_name="order status update",
+        )
+
     async def get_order(self, token: str, order_id: str) -> Optional[Dict[str, Any]]:
         """Read a single order by id; callers must verify ownership."""
 
         payload = await self._get_json(
             f"/api/orders/{order_id}",
             token=token,
+            params={"_agent_cache_bust": uuid4().hex},
             allow_not_found=True,
         )
         if payload is None:

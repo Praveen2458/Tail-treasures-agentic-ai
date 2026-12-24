@@ -159,6 +159,23 @@ def _change_values(evaluation: SellerActionEvaluation) -> tuple[str, Any, Any]:
             _decimal_string(evaluation.current_sale_price),
             _decimal_string(evaluation.new_sale_price),
         )
+    if action_type == "enable_sale":
+        old_label = (
+            f"On sale at ₹{_decimal_string(evaluation.current_sale_price)} (base ₹{_decimal_string(evaluation.current_base_price)})"
+            if evaluation.current_on_sale
+            else f"Not on sale (base ₹{_decimal_string(evaluation.current_base_price)})"
+        )
+        new_label = f"On sale at ₹{_decimal_string(evaluation.new_sale_price)} (base ₹{_decimal_string(evaluation.current_base_price)})"
+        return "enable_sale", old_label, new_label
+    if action_type == "disable_sale":
+        old_sale = (
+            f"₹{_decimal_string(evaluation.current_sale_price)}"
+            if evaluation.current_sale_price is not None
+            else "unset"
+        )
+        old_label = f"On sale at {old_sale} (base ₹{_decimal_string(evaluation.current_base_price)})"
+        new_label = f"Not on sale (original price ₹{_decimal_string(evaluation.current_base_price)})"
+        return "disable_sale", old_label, new_label
     raise SellerPreviewError(f"unsupported seller preview action type {action_type}")
 
 

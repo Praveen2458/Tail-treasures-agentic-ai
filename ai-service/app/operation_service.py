@@ -188,7 +188,12 @@ class OperationService:
         if approved:
             result = operation.result or {}
             message = result.get("message") or f"Operation finished with status {operation.status.value}."
-            label = "Cart operation" if operation.operation_type == "cart_fill" else "Catalog operation"
+            if operation.operation_type == "cart_fill":
+                label = "Cart operation"
+            elif operation.operation_type == "seller_order_update":
+                label = "Order operation"
+            else:
+                label = "Catalog operation"
             text = f"{label} {operation.id}: {message}"
             counts = []
             for key in ("applied", "failed", "conflicted", "skipped"):
@@ -199,6 +204,8 @@ class OperationService:
         else:
             if operation.operation_type == "cart_fill":
                 text = f"Cart operation {operation.id} was rejected. No cart changes were applied."
+            elif operation.operation_type == "seller_order_update":
+                text = f"Order operation {operation.id} was rejected. No order status changes were applied."
             else:
                 text = f"Catalog operation {operation.id} was rejected. No catalog changes were applied."
 

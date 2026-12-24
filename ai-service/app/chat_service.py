@@ -292,6 +292,7 @@ async def stream_chat_events(
                         type="clarification_required",
                         thread_id=prepared.thread.id,
                         question=result.clarification_question or result.assistant_text,
+                        options=getattr(result, "options", None),
                     )
                 elif result.outcome == "approval_ready":
                     if result.prepared_operation is None:
