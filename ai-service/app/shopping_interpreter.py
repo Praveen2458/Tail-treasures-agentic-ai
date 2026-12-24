@@ -221,8 +221,10 @@ def interpret_shopping_request_rules(message: str) -> ShoppingInterpretation:
 
 
 def _interpret_order_status_query(text: str, lowered: str) -> Optional[ShoppingInterpretation]:
+    ord_num_match = re.search(r"\bORD-[A-Z0-9-]+\b", text, re.IGNORECASE)
     mentions_order = bool(
-        re.search(r"\b(where\s+(is|are)\s+my\s+orders?|my\s+orders?|order\s+status|track\s+(my\s+)?order)\b", lowered)
+        ord_num_match
+        or re.search(r"\b(where\s+(is|are)\s+my\s+orders?|my\s+orders?|order\s+status|status\s+(?:of|for)\s+(?:my\s+)?order|track\s+(my\s+)?order)\b", lowered)
         or re.search(r"\b(show|list|view|check)\s+(my\s+)?(pending|processing|shipped|delivered|cancelled)?\s*orders?\b", lowered)
         or (re.search(r"\border\b", lowered) and _OBJECT_ID.search(text))
     )
@@ -233,7 +235,8 @@ def _interpret_order_status_query(text: str, lowered: str) -> Optional[ShoppingI
     return ShoppingInterpretation(
         kind=ShoppingIntentType.VIEW_ORDERS,
         order_id=id_match.group(0).lower() if id_match else None,
-        order_status=status_match.group(1) if status_match else None,
+        order_number=ord_num_match.group(0).upper() if ord_num_match else None,
+        order_status=status_match.group(1) if status_match and not ord_num_match and not id_match else None,
     )
 
 

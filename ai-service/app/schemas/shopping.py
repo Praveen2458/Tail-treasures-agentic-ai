@@ -117,6 +117,7 @@ class ShoppingInterpretation(BaseModel):
     kind: ShoppingIntentType
     constraints: ShoppingConstraints = Field(default_factory=ShoppingConstraints)
     order_id: Optional[str] = None
+    order_number: Optional[str] = None
     order_status: Optional[OrderStatusFilter] = None
     clarification_question: Optional[str] = Field(default=None, max_length=1000)
     refusal_reason: Optional[str] = Field(default=None, max_length=1000)
@@ -140,6 +141,7 @@ class ShoppingLLMOutput(BaseModel):
     ]
     constraints: ShoppingConstraints = Field(default_factory=ShoppingConstraints)
     order_id: Optional[str] = None
+    order_number: Optional[str] = None
     order_status: Optional[OrderStatusFilter] = None
     clarification_question: Optional[str] = Field(default=None, max_length=1000)
     reason: Optional[str] = Field(default=None, max_length=500)

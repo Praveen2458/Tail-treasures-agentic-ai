@@ -153,10 +153,28 @@ class ShoppingConciergeWorkflow:
                     }
                 return {"outcome": "assistant", "assistant_text": _format_order_summary(order)}
 
+            if interpretation.order_number:
+                snapshot = await self._order_tools.list_my_orders(
+                    token,
+                    user,
+                    limit=20,
+                    status=None,
+                )
+                target = interpretation.order_number.upper()
+                match = next(
+                    (o for o in snapshot.orders if (o.order_number or "").upper() == target),
+                    None,
+                )
+                if match is None:
+                    return {
+                        "outcome": "assistant",
+                        "assistant_text": f"I could not find order {interpretation.order_number} in your account.",
+                    }
+                return {"outcome": "assistant", "assistant_text": _format_order_summary(match)}
             snapshot = await self._order_tools.list_my_orders(
                 token,
                 user,
-                limit=10,
+                limit=20,
                 status=interpretation.order_status,
             )
             return {

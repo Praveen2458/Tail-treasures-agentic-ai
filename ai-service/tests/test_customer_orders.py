@@ -160,6 +160,11 @@ def test_order_help_chat_flow_and_cancel_refusal(tmp_path) -> None:
                 json={"message": "cancel my order"},
                 headers={"Authorization": "Bearer customer-token"},
             )
+            r3 = client.post(
+                "/v1/chat/stream",
+                json={"message": "isnt the status for TT-1001 shipped?"},
+                headers={"Authorization": "Bearer customer-token"},
+            )
     finally:
         app.dependency_overrides.clear()
         asyncio.run(async_client.aclose())
@@ -175,9 +180,10 @@ def test_order_help_chat_flow_and_cancel_refusal(tmp_path) -> None:
     text2 = "".join(e.get("content", "") for e in events2 if e.get("type") == "token")
     assert "cannot cancel" in text2.lower()
     assert all(e.get("type") != "approval_required" for e in events2)
+    assert r3.status_code == 200
 
 
-def test_order_interpreter_and_seller_has_no_order_tools() -> None:
+def test_order_interpreter_supports_order_number_and_seller_has_order_tools() -> None:
     q = interpret_shopping_request_rules("show my shipped orders")
     assert q.kind.value == "view_orders"
     assert q.order_status == "shipped"
@@ -186,9 +192,14 @@ def test_order_interpreter_and_seller_has_no_order_tools() -> None:
     assert d.kind.value == "view_orders"
     assert d.order_id == ORDER_A_ID
 
+    n = interpret_shopping_request_rules("isnt the status for ORD-1798285857074-WWPFJQ2TA is processing?")
+    assert n.kind.value == "view_orders"
+    assert n.order_number == "ORD-1798285857074-WWPFJQ2TA"
+    assert n.order_status is None
+
     seller_wf = SellerCopilotWorkflow(
         backend_client=BackendClient("http://backend.local"),
         llm_provider=FakeLLMProvider(),
         settings=Settings(),
     )
-    assert not hasattr(seller_wf, "_order_tools")
+    assert hasattr(seller_wf, "_seller_order_tools")
