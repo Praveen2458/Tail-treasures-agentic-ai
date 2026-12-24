@@ -3,8 +3,9 @@ const passport = require("passport");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 
-// JWT Secret and Expiry from environment or defaults
-const JWT_SECRET = process.env.JWT_SECRET || "your-jwt-secret-key-change-in-production";
+const { getJwtSecret } = require("../config/jwt");
+
+// JWT Expiry from environment or default
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "7d"; 
 
 const getPrimaryClientUrl = () => {
@@ -28,7 +29,7 @@ const buildClientRedirect = (path, params = {}) => {
 
 // Helper function to generate JWT token
 const generateToken = (userId) => {
-  return jwt.sign({ id: userId }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+  return jwt.sign({ id: userId }, getJwtSecret(), { expiresIn: JWT_EXPIRES_IN });
 };
 
 exports.register = async (req, res) => {
@@ -94,19 +95,25 @@ exports.register = async (req, res) => {
     const newUser = new User(userData);
     await newUser.save();
 
-    // Generate JWT token for the new user
-    const token = generateToken(newUser._id);
+    const requiresApproval =
+      newUser.role === "seller" ||
+      newUser.role === "veterinary" ||
+      newUser.role === "organization";
+    const isApprovedAccount = !requiresApproval || Boolean(newUser.isApproved);
 
-    // Return user data and token (no session needed)
-    return res.status(201).json({
+    // Only issue a session JWT when the account is allowed to sign in.
+    const responseBody = {
       success: true,
-      message:
-        role === "customer"
-          ? "Registration successful"
-          : "Registration successful. Your account is pending approval.",
+      message: isApprovedAccount
+        ? "Registration successful"
+        : "Registration successful. Your account is pending approval.",
       user: newUser,
-      token: token, // JWT token for authentication
-    });
+    };
+    if (isApprovedAccount) {
+      responseBody.token = generateToken(newUser._id);
+    }
+
+    return res.status(201).json(responseBody);
   } catch (error) {
     console.error("Registration error:", error);
     res.status(500).json({

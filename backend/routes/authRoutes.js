@@ -15,11 +15,10 @@ const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
 const { uploadRequestFilesToCloudinary } = require("../middleware/cloudinaryUpload");
+const { getJwtSecret } = require("../config/jwt");
 
 const isGoogleOauthConfigured = () =>
   !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
-
-const JWT_SECRET = process.env.JWT_SECRET || "your-jwt-secret-key-change-in-production";
 
 const OAUTH_STATE_COOKIE = "oauth_state";
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
@@ -98,11 +97,11 @@ const clearOauthStateCookie = (res) => {
 
 const generateOauthState = () => {
   const nonce = crypto.randomBytes(16).toString("hex");
-  return jwt.sign({ nonce }, JWT_SECRET, { expiresIn: "10m" });
+  return jwt.sign({ nonce }, getJwtSecret(), { expiresIn: "10m" });
 };
 
 const verifyOauthState = (state) => {
-  jwt.verify(state, JWT_SECRET);
+  jwt.verify(state, getJwtSecret());
   return true;
 };
 

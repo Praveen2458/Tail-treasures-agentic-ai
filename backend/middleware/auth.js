@@ -1,7 +1,6 @@
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
-
-const JWT_SECRET = process.env.JWT_SECRET || "your-jwt-secret-key-change-in-production";
+const { getJwtSecret } = require("../config/jwt");
 
 // Main JWT authentication middleware
 // This extracts the token from Authorization header, verifies it, and attaches user to req
@@ -28,7 +27,7 @@ const ensureAuthenticated = async (req, res, next) => {
     }
 
     // Verify the token
-    const decoded = jwt.verify(token, JWT_SECRET);
+    const decoded = jwt.verify(token, getJwtSecret());
 
     // Find user by ID from token and attach to request
     const user = await User.findById(decoded.id).select("-password");
@@ -94,7 +93,7 @@ const optionalAuthentication = async (req, res, next) => {
     }
 
     // Try to verify and attach user
-    const decoded = jwt.verify(token, JWT_SECRET);
+    const decoded = jwt.verify(token, getJwtSecret());
     const user = await User.findById(decoded.id).select("-password");
     
     if (user) {

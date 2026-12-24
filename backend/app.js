@@ -24,7 +24,18 @@ if (process.env.TRUST_PROXY) {
 app.use(
   helmet({
     crossOriginResourcePolicy: { policy: "cross-origin" },
-    contentSecurityPolicy: false,
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'", "'unsafe-inline'"],
+        styleSrc: ["'self'", "'unsafe-inline'", "https:"],
+        imgSrc: ["'self'", "data:", "blob:", "https:"],
+        fontSrc: ["'self'", "data:", "https:"],
+        connectSrc: ["'self'", "https:", "http://localhost:*", "http://127.0.0.1:*"],
+        objectSrc: ["'none'"],
+        upgradeInsecureRequests: null,
+      },
+    },
   })
 );
 
@@ -157,9 +168,15 @@ app.use("/api", require("./routes/indexRoutes"));
 // Error handling middleware
 app.use((err, req, res, next) => {
   console.error(err.stack);
-  res.status(err.status || 500).json({
+  const statusCode = err.status || (String(err.message || "").startsWith("CORS blocked") ? 403 : 500);
+  const isProd = process.env.NODE_ENV === "production";
+  const safeMessage =
+    statusCode >= 500 && isProd
+      ? "Internal Server Error"
+      : err.message || "Internal Server Error";
+  res.status(statusCode).json({
     success: false,
-    message: err.message || "Internal Server Error",
+    message: safeMessage,
     error: process.env.NODE_ENV === "development" ? err : {},
   });
 });
