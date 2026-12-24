@@ -7,6 +7,7 @@ const Revenue = require("../models/Revenue");
 // @route   POST /api/orders
 // @access  Private
 exports.createOrder = async (req, res) => {
+  const reservedItems = [];
   try {
     // Cart model uses 'customer' field
     const cart = await Cart.findOne({ customer: req.user._id }).populate(
@@ -67,78 +68,141 @@ exports.createOrder = async (req, res) => {
       shippingAddress.country = "India";
     }
 
-    // Create order items matching Order model schema
+    // Resolve live effective price per item (never trust stale cart price)
+    const getLiveUnitPrice = (product) => {
+      const hasValidSale =
+        product.onSale &&
+        typeof product.salePrice === "number" &&
+        product.salePrice > 0 &&
+        product.salePrice < product.price;
+      return hasValidSale ? product.salePrice : product.price;
+    };
+
+    // Atomically reserve stock for every cart item; roll back on any shortfall.
+    try {
+      for (const item of cart.items) {
+        if (!item.product) {
+          throw new Error("Some products in cart are no longer available");
+        }
+        const updated = await Product.findOneAndUpdate(
+          { _id: item.product._id, stock: { $gte: item.quantity } },
+          { $inc: { stock: -item.quantity } },
+          { new: true }
+        );
+        if (!updated) {
+          throw new Error(`Insufficient stock for ${item.product.name}`);
+        }
+        reservedItems.push({ productId: item.product._id, quantity: item.quantity });
+      }
+    } catch (stockError) {
+      for (const r of reservedItems) {
+        await Product.findByIdAndUpdate(r.productId, {
+          $inc: { stock: r.quantity },
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        message: stockError.message,
+      });
+    }
+
+    // Create one independent order per cart item so each item has a unique order ID
+    // and single seller ownership (no cross-seller status collisions).
     const orderItems = cart.items.map((item) => ({
       product: item.product._id,
       seller: item.product.seller,
       name: item.product.name,
-      price: item.price || item.product.price,
+      price: getLiveUnitPrice(item.product),
       quantity: item.quantity,
       image: item.product.mainImage || item.image,
     }));
 
-    // Calculate pricing
-    const subtotal = orderItems.reduce(
+    const cartSubtotal = orderItems.reduce(
       (acc, item) => acc + item.price * item.quantity,
       0
     );
-    const tax = subtotal * 0.18; // 18% GST
-    const shipping = subtotal > 1000 ? 0 : 50;
-    const total = subtotal + tax + shipping;
+    const flatShippingFee = cartSubtotal > 1000 ? 0 : 50;
 
-    // Generate unique order number
-    const orderNumber = `ORD-${Date.now()}-${Math.random()
-      .toString(36)
-      .substr(2, 9)
-      .toUpperCase()}`;
+    const cleanShippingAddress = {
+      fullName: shippingAddress.fullName.trim(),
+      phone: shippingAddress.phone.trim(),
+      street: shippingAddress.street,
+      city: shippingAddress.city,
+      state: shippingAddress.state,
+      zipCode: shippingAddress.zipCode,
+      country: shippingAddress.country || "India",
+    };
 
-    // Create order - using correct field names from Order model
-    const order = await Order.create({
-      orderNumber,
-      customer: req.user._id,
-      items: orderItems,
-      subtotal,
-      tax,
-      shipping,
-      total,
-      shippingAddress: {
-        fullName: shippingAddress.fullName.trim(),
-        phone: shippingAddress.phone.trim(),
-        street: shippingAddress.street,
-        city: shippingAddress.city,
-        state: shippingAddress.state,
-        zipCode: shippingAddress.zipCode,
-        country: shippingAddress.country || "India",
-      },
-      paymentMethod: paymentMethod || "cod",
-      status: "pending",
-      paymentStatus: "pending",
-    });
+    const createdOrders = [];
+    try {
+      for (let i = 0; i < orderItems.length; i++) {
+        const orderItem = orderItems[i];
+        const subtotal = orderItem.price * orderItem.quantity;
+        const tax = subtotal * 0.18; // 18% GST
+        const shipping = i === 0 ? flatShippingFee : 0;
+        const total = subtotal + tax + shipping;
 
-    // Update product stock
-    for (const item of cart.items) {
-      await Product.findByIdAndUpdate(item.product._id, {
-        $inc: { stock: -item.quantity },
-      });
+        const orderNumber = `ORD-${Date.now()}-${Math.random()
+          .toString(36)
+          .slice(2, 11)
+          .toUpperCase()}`;
+
+        const order = await Order.create({
+          orderNumber,
+          customer: req.user._id,
+          items: [orderItem],
+          subtotal,
+          tax,
+          shipping,
+          total,
+          shippingAddress: cleanShippingAddress,
+          paymentMethod: paymentMethod || "cod",
+          status: "pending",
+          paymentStatus: "pending",
+        });
+        createdOrders.push(order);
+      }
+    } catch (createErr) {
+      if (createdOrders.length > 0) {
+        await Order.deleteMany({
+          _id: { $in: createdOrders.map((o) => o._id) },
+        }).catch(() => {});
+      }
+      throw createErr;
     }
 
+    // Stock was already atomically reserved above.
     // Clear cart
     cart.items = [];
     await cart.save();
 
-    // Populate order for response
-    await order.populate([
-      { path: "customer", select: "name email phoneNumber" },
-      { path: "items.product", select: "name mainImage" },
-      { path: "items.seller", select: "name sellerInfo.businessName" },
-    ]);
+    // Populate orders for response
+    for (const order of createdOrders) {
+      await order.populate([
+        { path: "customer", select: "name email phoneNumber" },
+        { path: "items.product", select: "name mainImage" },
+        { path: "items.seller", select: "name sellerInfo.businessName" },
+      ]);
+    }
 
     res.status(201).json({
       success: true,
-      message: "Order placed successfully",
-      data: order,
+      message:
+        createdOrders.length === 1
+          ? "Order placed successfully"
+          : `${createdOrders.length} orders placed successfully (one per item)`,
+      data: createdOrders[0],
+      orders: createdOrders,
     });
   } catch (error) {
+    // Roll back atomically reserved stock if order creation fails
+    if (Array.isArray(reservedItems) && reservedItems.length > 0) {
+      for (const r of reservedItems) {
+        await Product.findByIdAndUpdate(r.productId, {
+          $inc: { stock: r.quantity },
+        }).catch(() => {});
+      }
+    }
     console.error("Order creation error:", error);
     res.status(400).json({
       success: false,
@@ -369,7 +433,6 @@ exports.updateOrderStatus = async (req, res) => {
         }
 
         await revenueRecord.save();
-        console.log(`Revenue recorded for order ${order.orderNumber}`);
       } catch (revErr) {
         console.error("Revenue recording error:", revErr);
         // Don't fail the order update if revenue recording fails
@@ -438,11 +501,22 @@ exports.updateOrderStatus = async (req, res) => {
 
     await order.save();
 
-    res.json({
+    const uniqueSellers = new Set(
+      order.items
+        .map((it) => (it.seller ? it.seller.toString() : null))
+        .filter(Boolean)
+    );
+    const responsePayload = {
       success: true,
       message: `Order status updated to ${status}`,
       data: order,
-    });
+    };
+    if (req.user.role === "seller" && uniqueSellers.size > 1) {
+      responsePayload.multiSellerOrder = true;
+      responsePayload.warning =
+        "This order also contains items from other sellers; updating its status affects the full order.";
+    }
+    res.json(responsePayload);
   } catch (error) {
     res.status(400).json({
       success: false,

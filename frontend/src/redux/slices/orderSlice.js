@@ -4,6 +4,8 @@ import * as orderService from "../../api/orderService";
 const initialState = {
   orders: [],
   order: null,
+  lastCreatedOrders: [],
+  pagination: null,
   stats: null,
   isLoading: false,
   isError: false,
@@ -32,9 +34,9 @@ export const createOrder = createAsyncThunk(
 // Get user orders (customer)
 export const getUserOrders = createAsyncThunk(
   "orders/getUserOrders",
-  async (_, thunkAPI) => {
+  async (params = {}, thunkAPI) => {
     try {
-      return await orderService.getUserOrders();
+      return await orderService.getUserOrders(params);
     } catch (error) {
       const message =
         (error.response &&
@@ -196,8 +198,14 @@ export const orderSlice = createSlice({
       .addCase(createOrder.fulfilled, (state, action) => {
         state.isLoading = false;
         state.isSuccess = true;
-        state.order = action.payload.data || action.payload;
-        state.message = "Order placed successfully!";
+        const primary = action.payload.data || action.payload;
+        state.order = primary;
+        state.lastCreatedOrders = Array.isArray(action.payload.orders) && action.payload.orders.length > 0
+          ? action.payload.orders
+          : primary
+          ? [primary]
+          : [];
+        state.message = action.payload.message || "Order placed successfully!";
       })
       .addCase(createOrder.rejected, (state, action) => {
         state.isLoading = false;
@@ -212,6 +220,7 @@ export const orderSlice = createSlice({
         state.isLoading = false;
         state.isSuccess = true;
         state.orders = action.payload.data || action.payload;
+        state.pagination = action.payload.pagination || null;
       })
       .addCase(getUserOrders.rejected, (state, action) => {
         state.isLoading = false;
@@ -226,6 +235,7 @@ export const orderSlice = createSlice({
         state.isLoading = false;
         state.isSuccess = true;
         state.orders = action.payload.data || action.payload;
+        state.pagination = action.payload.pagination || null;
       })
       .addCase(getSellerOrders.rejected, (state, action) => {
         state.isLoading = false;
