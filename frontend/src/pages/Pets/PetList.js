@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Container, Row, Col, Form, Button, InputGroup } from "react-bootstrap";
+import { Container, Row, Col, Form, Button, InputGroup, Pagination } from "react-bootstrap";
 import { useDispatch, useSelector } from "react-redux";
 import { getPets } from "../../redux/slices/petSlice";
 import PetCard from "../../components/common/PetCard";
@@ -14,7 +14,7 @@ import {
 
 const PetList = () => {
   const dispatch = useDispatch();
-  const { pets, isLoading, isError, message } = useSelector(
+  const { pets, pagination, isLoading, isError, message } = useSelector(
     (state) => state.pets
   );
 
@@ -24,6 +24,8 @@ const PetList = () => {
     size: "",
     status: "available",
     gender: "",
+    page: 1,
+    limit: 12,
   });
 
   // Track if this is initial load - only true when no cached data exists
@@ -60,7 +62,12 @@ const PetList = () => {
   // Handle filter changes
   const handleFilterChange = (e) => {
     const { name, value } = e.target;
-    setFilters((prev) => ({ ...prev, [name]: value }));
+    setFilters((prev) => ({ ...prev, [name]: value, page: 1 }));
+  };
+
+  const handlePageChange = (newPage) => {
+    setFilters((prev) => ({ ...prev, page: newPage }));
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const handleReset = () => {
@@ -70,8 +77,17 @@ const PetList = () => {
       size: "",
       status: "available",
       gender: "",
+      page: 1,
+      limit: 12,
     });
   };
+
+  const currentPage = pagination?.currentPage || pagination?.page || filters.page || 1;
+  const totalPages = pagination?.totalPages || pagination?.pages || 1;
+  const totalPets = pagination?.totalPets ?? pagination?.total ?? pets.length;
+  const perPage = pagination?.perPage || pagination?.limit || filters.limit;
+  const rangeStart = totalPets === 0 ? 0 : (currentPage - 1) * perPage + 1;
+  const rangeEnd = Math.min(currentPage * perPage, totalPets);
 
   // Only show full loading screen on initial load
   if (showInitialLoading && isLoading) {
@@ -205,13 +221,41 @@ const PetList = () => {
 
       {/* Pets Grid - show even during background refetch if data exists */}
       {pets && pets.length > 0 ? (
-        <Row className="g-4">
-          {pets.map((pet, index) => (
-            <Col key={pet._id} xs={12} sm={6} lg={4} xl={3} className="card-stagger-enter visible" style={{ transitionDelay: `${index * 0.07}s` }}>
-              <PetCard pet={pet} />
-            </Col>
-          ))}
-        </Row>
+        <>
+          <p className="text-muted small mb-3">
+            Showing {rangeStart}–{rangeEnd} of {totalPets} pets
+          </p>
+          <Row className="g-4">
+            {pets.map((pet, index) => (
+              <Col key={pet._id} xs={12} sm={6} lg={4} xl={3} className="card-stagger-enter visible" style={{ transitionDelay: `${index * 0.07}s` }}>
+                <PetCard pet={pet} />
+              </Col>
+            ))}
+          </Row>
+          {totalPages > 1 && (
+            <div className="d-flex justify-content-center mt-4">
+              <Pagination>
+                <Pagination.Prev
+                  disabled={currentPage <= 1}
+                  onClick={() => handlePageChange(currentPage - 1)}
+                />
+                {[...Array(totalPages)].map((_, idx) => (
+                  <Pagination.Item
+                    key={idx + 1}
+                    active={idx + 1 === currentPage}
+                    onClick={() => handlePageChange(idx + 1)}
+                  >
+                    {idx + 1}
+                  </Pagination.Item>
+                ))}
+                <Pagination.Next
+                  disabled={currentPage >= totalPages}
+                  onClick={() => handlePageChange(currentPage + 1)}
+                />
+              </Pagination>
+            </div>
+          )}
+        </>
       ) : isLoading ? null : (
         <div className="empty-state text-center py-5">
           <div className="mb-3" style={{ fontSize: '3rem' }}>🐾</div>

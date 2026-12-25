@@ -1,12 +1,14 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { Link, useNavigate } from "react-router-dom";
+import { Pagination } from "react-bootstrap";
 import { getUserOrders } from "../../redux/slices/orderSlice";
 
 const OrderList = () => {
   const dispatch = useDispatch();
   const navigate = useNavigate();
-  const { orders, isLoading, isError, message } = useSelector(
+  const [page, setPage] = useState(1);
+  const { orders, pagination, isLoading, isError, message } = useSelector(
     (state) => state.orders
   );
 
@@ -22,8 +24,8 @@ const OrderList = () => {
   };
 
   useEffect(() => {
-    dispatch(getUserOrders());
-  }, [dispatch]);
+    dispatch(getUserOrders({ page, limit: 20 }));
+  }, [dispatch, page]);
 
   if (isLoading) {
     return (
@@ -149,6 +151,29 @@ const OrderList = () => {
       </div>
       </div>
       </div>
+      {pagination && pagination.totalPages > 1 && (
+        <div className="d-flex justify-content-center mt-4">
+          <Pagination>
+            <Pagination.Prev
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            />
+            {[...Array(pagination.totalPages)].map((_, idx) => (
+              <Pagination.Item
+                key={idx + 1}
+                active={idx + 1 === (pagination.currentPage || page)}
+                onClick={() => setPage(idx + 1)}
+              >
+                {idx + 1}
+              </Pagination.Item>
+            ))}
+            <Pagination.Next
+              disabled={page >= pagination.totalPages}
+              onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+            />
+          </Pagination>
+        </div>
+      )}
     </div>
   );
 };

@@ -11,6 +11,7 @@ import {
   Form,
   Modal,
   Card,
+  Pagination,
 } from "react-bootstrap";
 import {
   getSellerOrders,
@@ -22,7 +23,7 @@ import { getSellerDashboard } from "../../redux/slices/dashboardSlice";
 const SellerOrders = () => {
   const dispatch = useDispatch();
   const navigate = useNavigate();
-  const { orders, isLoading, isError, isSuccess, message } = useSelector(
+  const { orders, pagination, isLoading, isError, isSuccess, message } = useSelector(
     (state) => state.orders
   );
 
@@ -30,10 +31,11 @@ const SellerOrders = () => {
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [newStatus, setNewStatus] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [page, setPage] = useState(1);
 
   useEffect(() => {
-    dispatch(getSellerOrders());
-  }, [dispatch]);
+    dispatch(getSellerOrders({ page, limit: 20 }));
+  }, [dispatch, page]);
 
   useEffect(() => {
     if (isSuccess && message) {
@@ -190,6 +192,30 @@ const SellerOrders = () => {
             </Link>
           </Card.Body>
         </Card>
+      )}
+
+      {pagination && pagination.totalPages > 1 && (
+        <div className="d-flex justify-content-center mt-4">
+          <Pagination>
+            <Pagination.Prev
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            />
+            {[...Array(pagination.totalPages)].map((_, idx) => (
+              <Pagination.Item
+                key={idx + 1}
+                active={idx + 1 === (pagination.currentPage || page)}
+                onClick={() => setPage(idx + 1)}
+              >
+                {idx + 1}
+              </Pagination.Item>
+            ))}
+            <Pagination.Next
+              disabled={page >= pagination.totalPages}
+              onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+            />
+          </Pagination>
+        </div>
       )}
 
       {/* Status Update Modal */}
