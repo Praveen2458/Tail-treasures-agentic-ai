@@ -21,7 +21,9 @@ class Settings(BaseSettings):
     max_batch_size: int = Field(default=25, gt=0)
     max_scan_results: int = Field(default=100, gt=0, le=250)
     approval_ttl_hours: int = Field(default=24, gt=0)
-    backend_timeout_seconds: float = Field(default=10.0, gt=0)
+    backend_timeout_seconds: float = Field(default=30.0, gt=0)
+    chat_rate_limit_per_minute: int = Field(default=30, gt=0, le=600)
+    serve_demo_harness: Optional[bool] = None
     llm_provider: str = "fake"
     llm_base_url: Optional[str] = None
     llm_model: Optional[str] = None
@@ -40,6 +42,12 @@ class Settings(BaseSettings):
     @property
     def allowed_origins_list(self) -> List[str]:
         return [origin.strip() for origin in self.allowed_origins.split(",") if origin.strip()]
+
+    @property
+    def demo_harness_enabled(self) -> bool:
+        if self.serve_demo_harness is not None:
+            return self.serve_demo_harness
+        return self.environment.lower() != "production"
 
 
 @lru_cache

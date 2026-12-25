@@ -33,6 +33,7 @@ services:
     environment:
       PORT: "5000"
       NODE_ENV: "production"
+      TRUST_PROXY: "true"
       CLIENT_URL: "http://localhost:3000"
       REDIS_URL: "redis://redis:6379"
       REDIS_ENABLED: "true"
@@ -43,17 +44,38 @@ services:
     volumes:
       - ./backend/uploads:/app/uploads
 
-  frontend:
+  ai-service:
     build:
-      context: ./frontend
+      context: ./ai-service
     restart: unless-stopped
     depends_on:
       - backend
+    env_file:
+      - ./ai-service/.env
     environment:
-      REACT_APP_API_URL: "http://localhost:5000"
-      HOST: "0.0.0.0"
+      ENVIRONMENT: "production"
+      BACKEND_BASE_URL: "http://backend:5000"
+      ALLOWED_ORIGINS: "http://localhost:3000"
+      SQLITE_PATH: "/app/data/ai-service.sqlite3"
+      BACKEND_TIMEOUT_SECONDS: "30"
     ports:
-      - "3000:3000"
+      - "8000:8000"
+    volumes:
+      - ai_data:/app/data
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        REACT_APP_API_URL: "http://localhost:5000"
+        REACT_APP_AI_SERVICE_URL: "http://localhost:8000"
+    restart: unless-stopped
+    depends_on:
+      - backend
+      - ai-service
+    ports:
+      - "3000:80"
 
 volumes:
   mongo_data:
+  ai_data:

@@ -1,8 +1,9 @@
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 import logging
 from pathlib import Path
 import time
-from typing import Annotated, AsyncIterable, AsyncIterator
+from typing import Annotated, AsyncIterable, AsyncIterator, Deque, Dict
 from uuid import uuid4
 
 import httpx
@@ -34,6 +35,31 @@ logger = logging.getLogger(__name__)
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 OperationIdPath = Annotated[str, ApiPath(pattern=r"^op_[a-f0-9]{32}$")]
+
+
+class _SlidingWindowRateLimiter:
+    """Lightweight per-user/per-IP sliding-window limiter for chat endpoints."""
+
+    def __init__(self, window_seconds: float = 60.0) -> None:
+        self._window_seconds = window_seconds
+        self._hits: Dict[str, Deque[float]] = defaultdict(deque)
+
+    def allow(self, key: str, *, limit: int) -> bool:
+        now = time.monotonic()
+        cutoff = now - self._window_seconds
+        bucket = self._hits[key]
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if len(bucket) >= limit:
+            return False
+        bucket.append(now)
+        return True
+
+    def reset(self) -> None:
+        self._hits.clear()
+
+
+chat_rate_limiter = _SlidingWindowRateLimiter(window_seconds=60.0)
 
 
 async def require_empty_decision_body(request: Request) -> None:
@@ -182,7 +208,25 @@ async def whoami(identity: CurrentIdentityDep) -> WhoamiResponse:
     return WhoamiResponse(success=True, user=identity)
 
 
-@app.post("/v1/chat/stream", response_model_exclude_none=True)
+async def enforce_chat_rate_limit(
+    request: Request,
+    auth: AuthContextDep,
+    settings: SettingsDep,
+) -> None:
+    client_host = request.client.host if request.client else "unknown"
+    rate_key = f"user:{auth.user.id}" if auth.user.id else f"ip:{client_host}"
+    if not chat_rate_limiter.allow(rate_key, limit=settings.chat_rate_limit_per_minute):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many chat requests. Please wait a minute and try again.",
+        )
+
+
+@app.post(
+    "/v1/chat/stream",
+    response_model_exclude_none=True,
+    dependencies=[Depends(enforce_chat_rate_limit)],
+)
 async def stream_chat(
     prepared: PreparedChatDep,
     llm_provider: LLMProviderDep,
@@ -243,10 +287,17 @@ async def reject_operation(
 
 
 @app.get("/", include_in_schema=False)
-async def root_demo() -> FileResponse:
+async def root_demo(settings: SettingsDep):
+    if not settings.demo_harness_enabled:
+        return JSONResponse(
+            status_code=200,
+            content={"success": True, "service": SERVICE_NAME, "status": "ok"},
+        )
     return FileResponse(DEMO_FILE)
 
 
 @app.get("/demo", include_in_schema=False)
-async def demo() -> FileResponse:
+async def demo(settings: SettingsDep):
+    if not settings.demo_harness_enabled:
+        raise HTTPException(status_code=404, detail="Demo harness is disabled in production")
     return FileResponse(DEMO_FILE)
