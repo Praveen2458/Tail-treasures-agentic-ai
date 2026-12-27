@@ -41,9 +41,9 @@ tail-treasures-agentic-ai/
 
 ## Team Members & Roles
 
+- **SOMAROUTHU NAGA SAI PRAVEEN**: Products page, Seller features, reverse feedback control, Agentic AI features (`ai-service` + embedded AI chat widget), and deployment
 - **PEDDINENI BHASWANTH**: Database schemas, dashboard for all users, authentication files
 - **AVULA LAKSHMI NARASIMHA REDDY**: Pets, adoption pages and admin side acceptance
-- **SOMAROUTHU NAGA SAI PRAVEEN**: Products page, Seller features, reverse feedback control, and Agentic AI features (`ai-service` + embedded AI chat widget)
 - **SOMESWARKUMAR BALAM**: Veterinary pages, appointments, Doctor side acceptance
 - **RAYAPU NISHANTH**: Login, Registration, Home, About pages and relevant CSS
 
